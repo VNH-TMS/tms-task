@@ -26,6 +26,12 @@ dist/
 build/
 target/
 
+# Prisma generated client (regenerated on build)
+generated/
+
+# pnpm
+pnpm-workspace.yaml
+
 # OS
 .DS_Store
 Thumbs.db

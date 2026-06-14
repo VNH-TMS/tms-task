@@ -1,0 +1,149 @@
+// ============================================================
+// TMS Task Service - Prisma Schema
+// Database: tms_task_db (PostgreSQL 16)
+// Description: Core task management with approval workflows
+// ============================================================
+
+datasource db {
+  provider = "postgresql"
+}
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+/// Tasks - core entity supporting personal and group contexts
+/// Supports self-referencing hierarchy (parent → subtasks)
+///
+/// Business Rules:
+/// - context='personal': group_id=NULL, approval_status=NULL
+/// - context='group' + task_type='group': parent task, assigned_to=NULL
+/// - context='group' + task_type='individual': subtask, parent_task_id NOT NULL
+///
+/// Cross-service logical FKs (validated via API):
+/// - owner_id, assigned_to, created_by, updated_by → tms-user
+/// - group_id → tms-group
+model Task {
+  id          String  @id @default(uuid()) @db.Uuid
+  title       String  @db.VarChar(255)
+  description String?
+
+  // Context & Type
+  context  String @db.VarChar(50) // 'personal' | 'group'
+  taskType String @map("task_type") @db.VarChar(50) // 'group' | 'individual'
+
+  // Ownership & Assignment (logical FKs → tms-user, tms-group)
+  ownerId      String  @map("owner_id") @db.Uuid
+  groupId      String? @map("group_id") @db.Uuid
+  parentTaskId String? @map("parent_task_id") @db.Uuid
+  assignedTo   String? @map("assigned_to") @db.Uuid
+
+  // Execution Status
+  executionStatus String @default("todo") @map("execution_status") @db.VarChar(50)
+
+  // Approval (only for group context tasks)
+  approvalStatus     String?   @map("approval_status") @db.VarChar(50)
+  approvalFeedback   String?   @map("approval_feedback")
+  approvalReviewedBy String?   @map("approval_reviewed_by") @db.Uuid
+  approvalReviewedAt DateTime? @map("approval_reviewed_at")
+
+  // Audit
+  createdBy String  @map("created_by") @db.Uuid
+  updatedBy String? @map("updated_by") @db.Uuid
+
+  // Timestamps
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  // Self-referencing: parent ↔ subtasks
+  parentTask Task?  @relation("TaskHierarchy", fields: [parentTaskId], references: [id], onDelete: Cascade)
+  subTasks   Task[] @relation("TaskHierarchy")
+
+  // Related tables within this database
+  comments          TaskComment[]
+  unassignedEntries UnassignedTask[]
+  approvalLogs      ApprovalAuditLog[]
+
+  @@index([ownerId], map: "idx_tasks_owner_id")
+  @@index([context], map: "idx_tasks_context")
+  @@index([groupId], map: "idx_tasks_group_id")
+  @@index([parentTaskId], map: "idx_tasks_parent_task_id")
+  @@index([assignedTo], map: "idx_tasks_assigned_to")
+  @@index([executionStatus], map: "idx_tasks_execution_status")
+  @@index([approvalStatus], map: "idx_tasks_approval_status")
+  @@index([createdAt(sort: Desc)], map: "idx_tasks_created_at")
+  @@index([groupId, executionStatus], map: "idx_tasks_group_status")
+  @@index([assignedTo, executionStatus], map: "idx_tasks_assigned_status")
+  @@index([context, ownerId], map: "idx_tasks_context_owner")
+  @@map("tasks")
+}
+
+/// Unassigned tasks - backup pool when staff leaves/removed from group
+/// Tracks previous assignee and reassignment history
+model UnassignedTask {
+  id                 String    @id @default(uuid()) @db.Uuid
+  taskId             String    @map("task_id") @db.Uuid
+  groupId            String    @map("group_id") @db.Uuid
+  reason             String    @db.VarChar(50) // 'staff_left' | 'staff_removed'
+  previousAssigneeId String    @map("previous_assignee_id") @db.Uuid
+  reassignedTo       String?   @map("reassigned_to") @db.Uuid
+  reassignedAt       DateTime? @map("reassigned_at")
+  reassignedBy       String?   @map("reassigned_by") @db.Uuid
+  createdAt          DateTime  @default(now()) @map("created_at")
+
+  // Relations
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([groupId], map: "idx_unassigned_group_id")
+  @@index([previousAssigneeId], map: "idx_unassigned_previous_assignee")
+  @@index([reassignedTo], map: "idx_unassigned_reassigned_to")
+  @@index([createdAt(sort: Desc)], map: "idx_unassigned_created_at")
+  @@map("unassigned_tasks")
+}
+
+/// Task comments - threaded comments on tasks
+/// Supports threading via parent_comment_id self-reference
+model TaskComment {
+  id              String    @id @default(uuid()) @db.Uuid
+  taskId          String    @map("task_id") @db.Uuid
+  userId          String    @map("user_id") @db.Uuid // logical FK → tms-user
+  content         String
+  parentCommentId String?   @map("parent_comment_id") @db.Uuid
+  isEdited        Boolean   @default(false) @map("is_edited")
+  editedAt        DateTime? @map("edited_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  // Relations
+  task          Task          @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  parentComment TaskComment?  @relation("CommentThread", fields: [parentCommentId], references: [id], onDelete: Cascade)
+  replies       TaskComment[] @relation("CommentThread")
+
+  @@index([taskId], map: "idx_task_comments_task_id")
+  @@index([userId], map: "idx_task_comments_user_id")
+  @@index([parentCommentId], map: "idx_task_comments_parent_id")
+  @@index([createdAt(sort: Desc)], map: "idx_task_comments_created_at")
+  @@map("task_comments")
+}
+
+/// Approval audit log - compliance trail for all approval actions
+/// Records: submitted, approved, rejected, reworked
+model ApprovalAuditLog {
+  id             String   @id @default(uuid()) @db.Uuid
+  taskId         String   @map("task_id") @db.Uuid
+  action         String   @db.VarChar(50) // 'submitted' | 'approved' | 'rejected' | 'reworked'
+  previousStatus String?  @map("previous_status") @db.VarChar(50)
+  newStatus      String?  @map("new_status") @db.VarChar(50)
+  feedback       String?
+  performedBy    String   @map("performed_by") @db.Uuid
+  performedAt    DateTime @default(now()) @map("performed_at")
+
+  // Relations
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([taskId], map: "idx_approval_log_task_id")
+  @@index([performedBy], map: "idx_approval_log_performed_by")
+  @@index([performedAt(sort: Desc)], map: "idx_approval_log_performed_at")
+  @@map("approval_audit_log")
+}

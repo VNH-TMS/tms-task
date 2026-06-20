@@ -7,10 +7,13 @@ async function bootstrap() {
   const app = await NestFactory.create(AppModule);
 
   // ─── CORS ───
-  // Local dev: cho phép từ mọi origin
-  // Production: sẽ giới hạn theo domain
+  // Parse CORS_ORIGIN env: "https://a.com,https://b.com" → ['https://a.com','https://b.com']
+  const corsOrigin = process.env.CORS_ORIGIN
+    ? process.env.CORS_ORIGIN.split(',').map((s) => s.trim())
+    : '*';
+
   app.enableCors({
-    origin: process.env.CORS_ORIGIN || '*',
+    origin: corsOrigin,
     methods: 'GET,HEAD,PUT,PATCH,POST,DELETE',
     credentials: true,
   });

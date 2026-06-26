@@ -4,30 +4,37 @@ Microservice quản lý tasks trong TMS (Task Management System).
 
 ## Cấu trúc
 
-- `src/` - Source code
-- `config/` - Configuration files
-- `docker/` - Docker configuration
+- `src/` - Source code (NestJS)
+- `prisma/` - Database schema & migrations
+- `generated/` - Prisma generated client
 
 ## Yêu cầu
 
-- Node.js 18+
-- PostgreSQL 13+
-- Redis 6+
+- Node.js 22+
+- PostgreSQL 16+
+- pnpm 9+
 
 ## Cài đặt
 
 ```bash
-npm install
+pnpm install
 ```
 
 ## Chạy
 
 ```bash
-npm start
+pnpm start
 ```
 
 ## Phát triển
 
 ```bash
-npm run dev
+pnpm start:dev
+```
+
+## API Docs (Swagger)
+
+```bash
+# Chạy dev server, sau đó truy cập:
+http://localhost:3010/api
 ```

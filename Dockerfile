@@ -13,8 +13,10 @@ RUN pnpm install --frozen-lockfile --prod=false --ignore-scripts
 # --- Stage 2: Generate Prisma Client & Build ---
 FROM node:22-alpine AS builder
 RUN corepack enable && corepack prepare pnpm@latest --activate
+ENV CI=true
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
+COPY package.json pnpm-lock.yaml ./
 COPY . .
 RUN npx prisma generate
 RUN pnpm build

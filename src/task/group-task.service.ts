@@ -191,7 +191,10 @@ export class GroupTaskService {
     };
 
     if (newStatus === 'done' && !isLeader) {
+      // When staff marks a task as 'done', it should always go to 'pending' approval
+      // and any previous rejection feedback should be cleared.
       updateData.approvalStatus = 'pending';
+      updateData.approvalFeedback = null; // Clear previous feedback
     }
 
     return this.prisma.task.update({

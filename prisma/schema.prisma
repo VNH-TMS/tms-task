@@ -1,7 +1,7 @@
 // ============================================================
 // TMS Task Service - Prisma Schema
 // Database: tms_task_db (PostgreSQL 16)
-// Description: Core task management with approval workflows
+// Description: Core task management with 3-tier approval workflows
 // ============================================================
 
 datasource db {
@@ -13,13 +13,20 @@ generator client {
   output   = "../generated/prisma"
 }
 
-/// Tasks - core entity supporting personal and group contexts
-/// Supports self-referencing hierarchy (parent → subtasks)
+/// Tasks - core entity supporting 3-tier hierarchy
+/// Level 1: Group Task (project/goal)
+/// Level 2: Subtask (phase/milestone) - child of group task
+/// Level 3: Individual Task (specific work) - child of subtask, assigned to staff
 ///
 /// Business Rules:
-/// - context='personal': group_id=NULL, approval_status=NULL
-/// - context='group' + task_type='group': parent task, assigned_to=NULL
-/// - context='group' + task_type='individual': subtask, parent_task_id NOT NULL
+/// - context='personal': group_id=NULL, approval_status=NULL, task_type='personal'
+/// - context='group' + task_type='group': Level 1, parent_task_id=NULL, assigned_to=NULL
+/// - context='group' + task_type='subtask': Level 2, parent_task_id=group_task_id, assigned_to=NULL
+/// - context='group' + task_type='individual': Level 3, parent_task_id=subtask_id, assigned_to NOT NULL
+///
+/// Evidence Requirements:
+/// - requires_evidence: if true, staff must upload evidence_url before completion
+/// - evidence_url: URL/path to uploaded proof (images, files)
 ///
 /// Cross-service logical FKs (validated via API):
 /// - owner_id, assigned_to, created_by, updated_by → tms-user
@@ -31,7 +38,7 @@ model Task {
 
   // Context & Type
   context  String @db.VarChar(50) // 'personal' | 'group'
-  taskType String @map("task_type") @db.VarChar(50) // 'group' | 'individual'
+  taskType String @map("task_type") @db.VarChar(50) // 'personal' | 'group' | 'subtask' | 'individual'
 
   // Ownership & Assignment (logical FKs → tms-user, tms-group)
   ownerId      String  @map("owner_id") @db.Uuid
@@ -42,11 +49,18 @@ model Task {
   // Execution Status
   executionStatus String @default("todo") @map("execution_status") @db.VarChar(50)
 
-  // Approval (only for group context tasks)
+  // Approval (only for individual tasks)
   approvalStatus     String?   @map("approval_status") @db.VarChar(50)
   approvalFeedback   String?   @map("approval_feedback")
   approvalReviewedBy String?   @map("approval_reviewed_by") @db.Uuid
   approvalReviewedAt DateTime? @map("approval_reviewed_at")
+
+  // Evidence System (NEW)
+  requiresEvidence Boolean @default(false) @map("requires_evidence")
+  evidenceUrl      String? @map("evidence_url") @db.Text
+
+  // Display Order (for subtasks under group task)
+  orderIndex Int? @map("order_index")
 
   // Audit
   createdBy String  @map("created_by") @db.Uuid
@@ -56,9 +70,9 @@ model Task {
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
-  // Self-referencing: parent ↔ subtasks
+  // Self-referencing: parent ↔ children
   parentTask Task?  @relation("TaskHierarchy", fields: [parentTaskId], references: [id], onDelete: Cascade)
-  subTasks   Task[] @relation("TaskHierarchy")
+  childTasks Task[] @relation("TaskHierarchy")
 
   // Related tables within this database
   comments          TaskComment[]
@@ -67,6 +81,7 @@ model Task {
 
   @@index([ownerId], map: "idx_tasks_owner_id")
   @@index([context], map: "idx_tasks_context")
+  @@index([taskType], map: "idx_tasks_task_type")
   @@index([groupId], map: "idx_tasks_group_id")
   @@index([parentTaskId], map: "idx_tasks_parent_task_id")
   @@index([assignedTo], map: "idx_tasks_assigned_to")
@@ -76,6 +91,8 @@ model Task {
   @@index([groupId, executionStatus], map: "idx_tasks_group_status")
   @@index([assignedTo, executionStatus], map: "idx_tasks_assigned_status")
   @@index([context, ownerId], map: "idx_tasks_context_owner")
+  @@index([groupId, taskType], map: "idx_tasks_group_type")
+  @@index([parentTaskId, taskType], map: "idx_tasks_parent_type")
   @@map("tasks")
 }
 
@@ -146,4 +163,20 @@ model ApprovalAuditLog {
   @@index([performedBy], map: "idx_approval_log_performed_by")
   @@index([performedAt(sort: Desc)], map: "idx_approval_log_performed_at")
   @@map("approval_audit_log")
+}
+
+/// Subtask members - tracks which staff are assigned to work on a subtask (Level 2)
+/// Before creating individual tasks for a staff, they must be added as a subtask member
+/// This enables the workflow: Add staff to subtask → Create individual tasks for that staff
+model SubtaskMember {
+  id        String   @id @default(uuid()) @db.Uuid
+  subtaskId String   @map("subtask_id") @db.Uuid
+  userId    String   @map("user_id") @db.Uuid // logical FK → tms-user
+  addedBy   String   @map("added_by") @db.Uuid // logical FK → tms-user
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([subtaskId, userId], map: "uq_subtask_member")
+  @@index([subtaskId], map: "idx_subtask_members_subtask_id")
+  @@index([userId], map: "idx_subtask_members_user_id")
+  @@map("subtask_members")
 }

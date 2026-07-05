@@ -41,4 +41,8 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   get approvalAuditLog() {
     return this.client.approvalAuditLog;
   }
+
+  get subtaskMember() {
+    return this.client.subtaskMember;
+  }
 }

@@ -1,0 +1,330 @@
+import {
+  Controller,
+  Post,
+  Get,
+  Delete,
+  Patch,
+  Body,
+  Param,
+  Headers,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { ApiTags, ApiOperation, ApiResponse, ApiHeader } from '@nestjs/swagger';
+import { HierarchyService } from './hierarchy.service.js';
+import {
+  CreateSubtaskDto,
+  CreateIndividualTaskDto,
+  UploadEvidenceDto,
+  AddStaffToSubtaskDto,
+  RejectTaskDto,
+  UpdateIndividualStatusDto,
+} from './dto/index.js';
+
+@ApiTags('Task Hierarchy (3-Tier)')
+@Controller('tasks/hierarchy')
+export class HierarchyController {
+  constructor(private readonly hierarchyService: HierarchyService) {}
+
+  /**
+   * Create a Subtask (Level 2: Phase/Milestone) under a Group Task
+   * POST /tasks/hierarchy/subtasks
+   */
+  @Post('subtasks')
+  @ApiOperation({
+    summary: 'Create Subtask (Level 2)',
+    description:
+      'Leader creates a subtask (phase/milestone) under a group task. ' +
+      'Subtask is not assigned to anyone, it contains individual tasks.',
+  })
+  @ApiHeader({ name: 'x-user-id', required: true })
+  @ApiResponse({ status: 201, description: 'Subtask created successfully' })
+  @ApiResponse({ status: 403, description: 'Only group owner can create subtasks' })
+  @ApiResponse({ status: 404, description: 'Parent group task not found' })
+  async createSubtask(
+    @Headers('x-user-id') userId: string | undefined,
+    @Body() dto: CreateSubtaskDto,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.hierarchyService.createSubtask(dto, userId);
+  }
+
+  /**
+   * Create an Individual Task (Level 3) under a Subtask
+   * POST /tasks/hierarchy/individual-tasks
+   */
+  @Post('individual-tasks')
+  @ApiOperation({
+    summary: 'Create Individual Task (Level 3)',
+    description:
+      'Leader creates an individual task under a subtask and assigns it to a staff member. ' +
+      'This is the actual work unit that requires approval.',
+  })
+  @ApiHeader({ name: 'x-user-id', required: true })
+  @ApiResponse({ status: 201, description: 'Individual task created successfully' })
+  @ApiResponse({ status: 403, description: 'Only group owner can create individual tasks' })
+  @ApiResponse({ status: 404, description: 'Parent subtask not found' })
+  async createIndividualTask(
+    @Headers('x-user-id') userId: string | undefined,
+    @Body() dto: CreateIndividualTaskDto,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.hierarchyService.createIndividualTask(dto, userId);
+  }
+
+  /**
+   * Get full hierarchy tree for a group task
+   * GET /tasks/hierarchy/group-tasks/:id/tree
+   */
+  @Get('group-tasks/:id/tree')
+  @ApiOperation({
+    summary: 'Get Group Task Tree',
+    description:
+      'Get complete 3-tier hierarchy: Group Task → Subtasks → Individual Tasks',
+  })
+  @ApiHeader({ name: 'x-user-id', required: true })
+  @ApiResponse({ status: 200, description: 'Hierarchy tree retrieved successfully' })
+  @ApiResponse({ status: 404, description: 'Group task not found' })
+  async getGroupTaskTree(
+    @Headers('x-user-id') userId: string | undefined,
+    @Param('id') groupTaskId: string,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.hierarchyService.getGroupTaskTree(groupTaskId, userId);
+  }
+
+  /**
+   * Get all subtasks for a group task
+   * GET /tasks/hierarchy/group-tasks/:id/subtasks
+   */
+  @Get('group-tasks/:id/subtasks')
+  @ApiOperation({
+    summary: 'Get Subtasks',
+    description: 'Get all subtasks (phases) for a group task',
+  })
+  @ApiResponse({ status: 200, description: 'Subtasks retrieved successfully' })
+  async getSubtasks(@Param('id') groupTaskId: string) {
+    return this.hierarchyService.getSubtasks(groupTaskId);
+  }
+
+  /**
+   * Get all individual tasks for a subtask
+   * GET /tasks/hierarchy/subtasks/:id/individual-tasks
+   */
+  @Get('subtasks/:id/individual-tasks')
+  @ApiOperation({
+    summary: 'Get Individual Tasks',
+    description: 'Get all individual tasks for a subtask',
+  })
+  @ApiResponse({ status: 200, description: 'Individual tasks retrieved successfully' })
+  async getIndividualTasks(@Param('id') subtaskId: string) {
+    return this.hierarchyService.getIndividualTasks(subtaskId);
+  }
+
+  /**
+   * Upload evidence/proof for an individual task
+   * POST /tasks/hierarchy/evidence
+   */
+  @Post('evidence')
+  @ApiOperation({
+    summary: 'Upload Evidence',
+    description:
+      'Staff uploads evidence (image/file URL) for a task that requires proof. ' +
+      'Evidence must be uploaded before marking task as done if requiresEvidence=true.',
+  })
+  @ApiHeader({ name: 'x-user-id', required: true })
+  @ApiResponse({ status: 200, description: 'Evidence uploaded successfully' })
+  @ApiResponse({ status: 403, description: 'Only assigned staff can upload evidence' })
+  @ApiResponse({ status: 400, description: 'Task does not require evidence' })
+  async uploadEvidence(
+    @Headers('x-user-id') userId: string | undefined,
+    @Body() dto: UploadEvidenceDto,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.hierarchyService.uploadEvidence(dto, userId);
+  }
+
+  /**
+   * Add staff member to a subtask
+   * POST /tasks/hierarchy/subtasks/:id/members
+   */
+  @Post('subtasks/:id/members')
+  @ApiOperation({
+    summary: 'Add Staff to Subtask',
+    description:
+      'Group owner adds a staff member to a subtask. ' +
+      'Staff must be added before individual tasks can be created for them.',
+  })
+  @ApiHeader({ name: 'x-user-id', required: true })
+  @ApiResponse({ status: 201, description: 'Staff added to subtask successfully' })
+  @ApiResponse({ status: 403, description: 'Only group owner can add staff' })
+  @ApiResponse({ status: 400, description: 'Staff already in subtask' })
+  async addStaffToSubtask(
+    @Headers('x-user-id') userId: string | undefined,
+    @Param('id') subtaskId: string,
+    @Body() dto: AddStaffToSubtaskDto,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.hierarchyService.addStaffToSubtask(subtaskId, dto.userId, userId);
+  }
+
+  /**
+   * Remove staff member from a subtask
+   * DELETE /tasks/hierarchy/subtasks/:id/members/:userId
+   */
+  @Delete('subtasks/:id/members/:userId')
+  @ApiOperation({
+    summary: 'Remove Staff from Subtask',
+    description: 'Group owner removes a staff member from a subtask.',
+  })
+  @ApiHeader({ name: 'x-user-id', required: true })
+  @ApiResponse({ status: 200, description: 'Staff removed from subtask successfully' })
+  @ApiResponse({ status: 403, description: 'Only group owner can remove staff' })
+  async removeStaffFromSubtask(
+    @Headers('x-user-id') userId: string | undefined,
+    @Param('id') subtaskId: string,
+    @Param('userId') staffId: string,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.hierarchyService.removeStaffFromSubtask(
+      subtaskId,
+      staffId,
+      userId,
+    );
+  }
+
+  /**
+   * Get all staff members for a subtask
+   * GET /tasks/hierarchy/subtasks/:id/members
+   */
+  @Get('subtasks/:id/members')
+  @ApiOperation({
+    summary: 'Get Subtask Members',
+    description: 'Get list of all staff members assigned to a subtask.',
+  })
+  @ApiResponse({ status: 200, description: 'Members retrieved successfully' })
+  async getSubtaskMembers(@Param('id') subtaskId: string) {
+    return this.hierarchyService.getSubtaskMembers(subtaskId);
+  }
+
+  /**
+   * Staff submits individual task for approval
+   * POST /tasks/hierarchy/individual-tasks/:id/submit
+   */
+  @Post('individual-tasks/:id/submit')
+  @ApiOperation({
+    summary: 'Submit Task for Approval',
+    description:
+      'Staff submits their individual task for owner approval. ' +
+      'Evidence must be uploaded first if requiresEvidence=true.',
+  })
+  @ApiHeader({ name: 'x-user-id', required: true })
+  @ApiResponse({ status: 200, description: 'Task submitted for approval' })
+  @ApiResponse({ status: 403, description: 'Only assigned staff can submit' })
+  @ApiResponse({ status: 400, description: 'Evidence required but not uploaded' })
+  async submitIndividualTask(
+    @Headers('x-user-id') userId: string | undefined,
+    @Param('id') taskId: string,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.hierarchyService.submitIndividualTaskForApproval(taskId, userId);
+  }
+
+  /**
+   * Owner approves individual task
+   * POST /tasks/hierarchy/individual-tasks/:id/approve
+   */
+  @Post('individual-tasks/:id/approve')
+  @ApiOperation({
+    summary: 'Approve Individual Task',
+    description:
+      'Group owner approves a submitted individual task. ' +
+      'Task status changes to approved and done.',
+  })
+  @ApiHeader({ name: 'x-user-id', required: true })
+  @ApiResponse({ status: 200, description: 'Task approved successfully' })
+  @ApiResponse({ status: 403, description: 'Only group owner can approve' })
+  @ApiResponse({ status: 400, description: 'Task already approved or missing evidence' })
+  async approveIndividualTask(
+    @Headers('x-user-id') userId: string | undefined,
+    @Param('id') taskId: string,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.hierarchyService.approveIndividualTask(taskId, userId);
+  }
+
+  /**
+   * Owner rejects individual task
+   * POST /tasks/hierarchy/individual-tasks/:id/reject
+   */
+  @Post('individual-tasks/:id/reject')
+  @ApiOperation({
+    summary: 'Reject Individual Task',
+    description:
+      'Group owner rejects a submitted task with feedback. ' +
+      'Staff must rework and resubmit.',
+  })
+  @ApiHeader({ name: 'x-user-id', required: true })
+  @ApiResponse({ status: 200, description: 'Task rejected with feedback' })
+  @ApiResponse({ status: 403, description: 'Only group owner can reject' })
+  @ApiResponse({ status: 400, description: 'Feedback is required' })
+  async rejectIndividualTask(
+    @Headers('x-user-id') userId: string | undefined,
+    @Param('id') taskId: string,
+    @Body() dto: RejectTaskDto,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.hierarchyService.rejectIndividualTask(
+      taskId,
+      userId,
+      dto.feedback,
+    );
+  }
+
+  /**
+   * Staff updates individual task status
+   * PATCH /tasks/hierarchy/individual-tasks/:id/status
+   */
+  @Patch('individual-tasks/:id/status')
+  @ApiOperation({
+    summary: 'Update Individual Task Status',
+    description:
+      'Staff updates their task execution status (todo → processing). ' +
+      'Cannot set to done directly, must use submit endpoint.',
+  })
+  @ApiHeader({ name: 'x-user-id', required: true })
+  @ApiResponse({ status: 200, description: 'Status updated successfully' })
+  @ApiResponse({ status: 403, description: 'Only assigned staff can update' })
+  @ApiResponse({ status: 400, description: 'Invalid status transition' })
+  async updateIndividualTaskStatus(
+    @Headers('x-user-id') userId: string | undefined,
+    @Param('id') taskId: string,
+    @Body() dto: UpdateIndividualStatusDto,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.hierarchyService.updateIndividualTaskStatus(
+      taskId,
+      userId,
+      dto.status,
+    );
+  }
+}

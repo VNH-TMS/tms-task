@@ -54,6 +54,7 @@ export class GroupTaskService {
         createdBy: leaderId,
         executionStatus: 'todo',
         approvalStatus: dto.assignedTo ? 'pending' : null,
+        requiresEvidence: dto.requiresEvidence ?? false,
       },
     });
   }

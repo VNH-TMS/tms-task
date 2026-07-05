@@ -4,3 +4,9 @@ export { UpdateTaskStatusDto, ExecutionStatus } from './update-task-status.dto.j
 export { CreateGroupTaskDto } from './create-group-task.dto.js';
 export { AssignGroupTaskDto } from './assign-group-task.dto.js';
 export { ApproveGroupTaskDto, ApprovalAction } from './approve-group-task.dto.js';
+export { CreateSubtaskDto } from './create-subtask.dto.js';
+export { CreateIndividualTaskDto } from './create-individual-task.dto.js';
+export { UploadEvidenceDto } from './upload-evidence.dto.js';
+export { AddStaffToSubtaskDto } from './add-staff-to-subtask.dto.js';
+export { RejectTaskDto } from './reject-task.dto.js';
+export { UpdateIndividualStatusDto } from './update-individual-status.dto.js';

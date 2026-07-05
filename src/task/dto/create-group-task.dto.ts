@@ -1,5 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  IsBoolean,
   IsNotEmpty,
   IsOptional,
   IsString,
@@ -44,4 +45,13 @@ export class CreateGroupTaskDto {
   @IsOptional()
   @IsUUID('4', { message: 'assignedTo phải là UUID hợp lệ' })
   assignedTo?: string;
+
+  @ApiPropertyOptional({
+    description: 'Yêu cầu bằng chứng (hình ảnh/file) khi hoàn thành task',
+    example: false,
+    default: false,
+  })
+  @IsOptional()
+  @IsBoolean()
+  requiresEvidence?: boolean;
 }

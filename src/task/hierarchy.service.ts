@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ForbiddenException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
@@ -11,6 +12,9 @@ import {
   UploadEvidenceDto,
 } from './dto/index.js';
 
+const NOTIFICATION_SERVICE_URL =
+  process.env.NOTIFICATION_SERVICE_URL || 'http://localhost:3004';
+
 /**
  * Service handling 3-tier task hierarchy:
  * Level 1: Group Task (project/goal)
@@ -19,7 +23,76 @@ import {
  */
 @Injectable()
 export class HierarchyService {
+  private readonly logger = new Logger(HierarchyService.name);
+
   constructor(private readonly prisma: PrismaService) {}
+
+  // ============================================================
+  // Notification Helper
+  // ============================================================
+  private async sendNotification(payload: {
+    userId: string;
+    triggerType: string;
+    title: string;
+    message: string;
+    entityType?: string;
+    entityId?: string;
+    actorId?: string;
+    link?: string;
+  }) {
+    try {
+      const res = await fetch(`${NOTIFICATION_SERVICE_URL}/notifications`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: payload.userId,
+          triggerType: payload.triggerType,
+          recipientScope: 'individual',
+          title: payload.title,
+          message: payload.message,
+          entityType: payload.entityType || 'task',
+          entityId: payload.entityId,
+          actorId: payload.actorId,
+          link: payload.link,
+        }),
+      });
+      if (!res.ok) {
+        this.logger.warn(`Notification send failed: ${res.status}`);
+      }
+    } catch (err) {
+      this.logger.warn(`Notification service unreachable: ${err}`);
+    }
+  }
+
+  // ============================================================
+  // Audit Helper
+  // ============================================================
+  private async logAudit(
+    taskId: string,
+    action: string,
+    performedBy: string,
+    previousStatus?: string | null,
+    newStatus?: string | null,
+    feedback?: string | null,
+  ) {
+    await this.prisma.approvalAuditLog.create({
+      data: {
+        taskId,
+        action,
+        previousStatus: previousStatus ?? undefined,
+        newStatus: newStatus ?? undefined,
+        feedback: feedback ?? undefined,
+        performedBy,
+      },
+    });
+  }
+
+  // ============================================================
+  // Soft Delete Helper (not deleted filter)
+  // ============================================================
+  private notDeleted() {
+    return { deletedAt: null } as const;
+  }
 
   /**
    * Create a Subtask (Level 2) under a Group Task
@@ -27,7 +100,7 @@ export class HierarchyService {
   async createSubtask(dto: CreateSubtaskDto, userId: string) {
     // Verify parent group task exists and user is owner
     const groupTask = await this.prisma.task.findUnique({
-      where: { id: dto.groupTaskId },
+      where: { id: dto.groupTaskId, ...this.notDeleted() },
     });
 
     if (!groupTask) {
@@ -47,6 +120,7 @@ export class HierarchyService {
       where: {
         parentTaskId: dto.groupTaskId,
         taskType: 'subtask',
+        ...this.notDeleted(),
       },
       orderBy: { orderIndex: 'desc' },
       take: 1,
@@ -77,6 +151,9 @@ export class HierarchyService {
       },
     });
 
+    // Audit log
+    await this.logAudit(subtask.id, 'created', userId, null, 'todo');
+
     return subtask;
   }
 
@@ -86,7 +163,7 @@ export class HierarchyService {
   async createIndividualTask(dto: CreateIndividualTaskDto, userId: string) {
     // Verify parent subtask exists
     const subtask = await this.prisma.task.findUnique({
-      where: { id: dto.subtaskId },
+      where: { id: dto.subtaskId, ...this.notDeleted() },
       include: { parentTask: true },
     });
 
@@ -130,6 +207,21 @@ export class HierarchyService {
       },
     });
 
+    // Audit log
+    await this.logAudit(individualTask.id, 'created', userId, null, 'todo');
+
+    // Notify assigned staff
+    if (dto.assignedTo) {
+      this.sendNotification({
+        userId: dto.assignedTo,
+        triggerType: 'task_assigned',
+        title: 'New Task Assigned',
+        message: `You have been assigned a new task: "${dto.title}"`,
+        entityId: individualTask.id,
+        actorId: userId,
+      });
+    }
+
     return individualTask;
   }
 
@@ -138,28 +230,30 @@ export class HierarchyService {
    */
   async getGroupTaskTree(groupTaskId: string, userId: string) {
     const groupTask = await this.prisma.task.findUnique({
-      where: { id: groupTaskId },
+      where: { id: groupTaskId, ...this.notDeleted() },
     });
 
     if (!groupTask) {
       throw new NotFoundException('Group task not found');
     }
 
-    // Get all subtasks
+    // Get all subtasks (excluding soft-deleted)
     const subtasks = await this.prisma.task.findMany({
       where: {
         parentTaskId: groupTaskId,
         taskType: 'subtask',
+        ...this.notDeleted(),
       },
       orderBy: { orderIndex: 'asc' },
     });
 
-    // Get all individual tasks for these subtasks
+    // Get all individual tasks for these subtasks (excluding soft-deleted)
     const subtaskIds = subtasks.map((s) => s.id);
     const individualTasks = await this.prisma.task.findMany({
       where: {
         parentTaskId: { in: subtaskIds },
         taskType: 'individual',
+        ...this.notDeleted(),
       },
       orderBy: { createdAt: 'asc' },
     });
@@ -183,7 +277,7 @@ export class HierarchyService {
    */
   async uploadEvidence(dto: UploadEvidenceDto, userId: string) {
     const task = await this.prisma.task.findUnique({
-      where: { id: dto.taskId },
+      where: { id: dto.taskId, ...this.notDeleted() },
     });
 
     if (!task) {
@@ -219,6 +313,7 @@ export class HierarchyService {
       where: {
         parentTaskId: subtaskId,
         taskType: 'individual',
+        ...this.notDeleted(),
       },
     });
 
@@ -256,6 +351,7 @@ export class HierarchyService {
       where: {
         parentTaskId: groupTaskId,
         taskType: 'subtask',
+        ...this.notDeleted(),
       },
       orderBy: { orderIndex: 'asc' },
     });
@@ -269,6 +365,7 @@ export class HierarchyService {
       where: {
         parentTaskId: subtaskId,
         taskType: 'individual',
+        ...this.notDeleted(),
       },
       orderBy: { createdAt: 'asc' },
     });
@@ -285,7 +382,7 @@ export class HierarchyService {
   ) {
     // Verify subtask exists and user is owner
     const subtask = await this.prisma.task.findUnique({
-      where: { id: subtaskId },
+      where: { id: subtaskId, ...this.notDeleted() },
     });
 
     if (!subtask) {
@@ -315,13 +412,25 @@ export class HierarchyService {
     }
 
     // Add staff member
-    return this.prisma.subtaskMember.create({
+    const member = await this.prisma.subtaskMember.create({
       data: {
         subtaskId,
         userId,
         addedBy,
       },
     });
+
+    // Notify staff
+    this.sendNotification({
+      userId,
+      triggerType: 'subtask_member_added',
+      title: 'Added to Subtask',
+      message: `You have been added to subtask: "${subtask.title}"`,
+      entityId: subtaskId,
+      actorId: addedBy,
+    });
+
+    return member;
   }
 
   /**
@@ -333,7 +442,7 @@ export class HierarchyService {
     removedBy: string,
   ) {
     const subtask = await this.prisma.task.findUnique({
-      where: { id: subtaskId },
+      where: { id: subtaskId, ...this.notDeleted() },
     });
 
     if (!subtask) {
@@ -385,7 +494,7 @@ export class HierarchyService {
    */
   async approveIndividualTask(taskId: string, reviewerId: string) {
     const task = await this.prisma.task.findUnique({
-      where: { id: taskId },
+      where: { id: taskId, ...this.notDeleted() },
       include: { parentTask: true },
     });
 
@@ -426,15 +535,19 @@ export class HierarchyService {
     });
 
     // Log approval action
-    await this.prisma.approvalAuditLog.create({
-      data: {
-        taskId,
-        action: 'approved',
-        previousStatus: task.approvalStatus || 'pending',
-        newStatus: 'approved',
-        performedBy: reviewerId,
-      },
-    });
+    await this.logAudit(taskId, 'approved', reviewerId, task.approvalStatus || 'pending', 'approved');
+
+    // Notify assigned staff
+    if (task.assignedTo) {
+      this.sendNotification({
+        userId: task.assignedTo,
+        triggerType: 'task_approved',
+        title: 'Task Approved',
+        message: `Your task "${task.title}" has been approved`,
+        entityId: taskId,
+        actorId: reviewerId,
+      });
+    }
 
     // Update parent subtask status
     if (task.parentTaskId) {
@@ -458,7 +571,7 @@ export class HierarchyService {
     }
 
     const task = await this.prisma.task.findUnique({
-      where: { id: taskId },
+      where: { id: taskId, ...this.notDeleted() },
     });
 
     if (!task) {
@@ -487,16 +600,19 @@ export class HierarchyService {
     });
 
     // Log rejection action
-    await this.prisma.approvalAuditLog.create({
-      data: {
-        taskId,
-        action: 'rejected',
-        previousStatus: task.approvalStatus || 'pending',
-        newStatus: 'rejected',
-        feedback,
-        performedBy: reviewerId,
-      },
-    });
+    await this.logAudit(taskId, 'rejected', reviewerId, task.approvalStatus || 'pending', 'rejected', feedback);
+
+    // Notify assigned staff
+    if (task.assignedTo) {
+      this.sendNotification({
+        userId: task.assignedTo,
+        triggerType: 'task_rejected',
+        title: 'Task Rejected',
+        message: `Your task "${task.title}" was rejected. Feedback: ${feedback}`,
+        entityId: taskId,
+        actorId: reviewerId,
+      });
+    }
 
     return updatedTask;
   }
@@ -507,7 +623,7 @@ export class HierarchyService {
    */
   async submitIndividualTaskForApproval(taskId: string, staffId: string) {
     const task = await this.prisma.task.findUnique({
-      where: { id: taskId },
+      where: { id: taskId, ...this.notDeleted() },
     });
 
     if (!task) {
@@ -545,15 +661,19 @@ export class HierarchyService {
     });
 
     // Log submission
-    await this.prisma.approvalAuditLog.create({
-      data: {
-        taskId,
-        action: 'submitted',
-        previousStatus: task.approvalStatus || null,
-        newStatus: 'pending',
-        performedBy: staffId,
-      },
-    });
+    await this.logAudit(taskId, 'submitted', staffId, task.approvalStatus, 'pending');
+
+    // Notify owner
+    if (task.ownerId) {
+      this.sendNotification({
+        userId: task.ownerId,
+        triggerType: 'task_submitted',
+        title: 'Task Submitted for Approval',
+        message: `Task "${task.title}" has been submitted for your approval`,
+        entityId: taskId,
+        actorId: staffId,
+      });
+    }
 
     return updatedTask;
   }
@@ -568,7 +688,7 @@ export class HierarchyService {
     newStatus: string,
   ) {
     const task = await this.prisma.task.findUnique({
-      where: { id: taskId },
+      where: { id: taskId, ...this.notDeleted() },
     });
 
     if (!task) {
@@ -604,5 +724,175 @@ export class HierarchyService {
     throw new BadRequestException(
       `Invalid status transition from ${task.executionStatus} to ${newStatus}`,
     );
+  }
+
+  // ============================================================
+  // Phase 5: Soft Delete & Cascade
+  // ============================================================
+
+  /**
+   * Soft delete a task and cascade to children
+   */
+  async softDeleteTask(taskId: string, userId: string) {
+    const task = await this.prisma.task.findUnique({
+      where: { id: taskId, ...this.notDeleted() },
+    });
+
+    if (!task) {
+      throw new NotFoundException('Task not found');
+    }
+
+    if (task.ownerId !== userId) {
+      throw new ForbiddenException('Only the owner can delete tasks');
+    }
+
+    const now = new Date();
+
+    // Cascade soft delete to children
+    await this.cascadeSoftDelete(taskId, userId, now);
+
+    // Soft delete the task itself
+    const deleted = await this.prisma.task.update({
+      where: { id: taskId },
+      data: { deletedAt: now, deletedBy: userId, updatedBy: userId },
+    });
+
+    // Audit
+    await this.logAudit(taskId, 'soft_deleted', userId, task.executionStatus, 'deleted');
+
+    return deleted;
+  }
+
+  /**
+   * Recursively soft delete all children of a task
+   */
+  private async cascadeSoftDelete(parentId: string, userId: string, now: Date) {
+    const children = await this.prisma.task.findMany({
+      where: { parentTaskId: parentId, ...this.notDeleted() },
+    });
+
+    for (const child of children) {
+      // Recurse first
+      await this.cascadeSoftDelete(child.id, userId, now);
+      // Then soft delete
+      await this.prisma.task.update({
+        where: { id: child.id },
+        data: { deletedAt: now, deletedBy: userId, updatedBy: userId },
+      });
+      await this.logAudit(child.id, 'soft_deleted_cascade', userId, child.executionStatus, 'deleted');
+    }
+  }
+
+  /**
+   * Restore a soft-deleted task and its children
+   */
+  async restoreTask(taskId: string, userId: string) {
+    const task = await this.prisma.task.findUnique({
+      where: { id: taskId },
+    });
+
+    if (!task) {
+      throw new NotFoundException('Task not found');
+    }
+
+    if (!task.deletedAt) {
+      throw new BadRequestException('Task is not deleted');
+    }
+
+    if (task.ownerId !== userId) {
+      throw new ForbiddenException('Only the owner can restore tasks');
+    }
+
+    // Restore children
+    await this.cascadeRestore(taskId, userId);
+
+    // Restore the task itself
+    const restored = await this.prisma.task.update({
+      where: { id: taskId },
+      data: { deletedAt: null, deletedBy: null, updatedBy: userId },
+    });
+
+    await this.logAudit(taskId, 'restored', userId, 'deleted', restored.executionStatus);
+
+    return restored;
+  }
+
+  private async cascadeRestore(parentId: string, userId: string) {
+    const children = await this.prisma.task.findMany({
+      where: { parentTaskId: parentId, deletedAt: { not: null } },
+    });
+
+    for (const child of children) {
+      await this.cascadeRestore(child.id, userId);
+      await this.prisma.task.update({
+        where: { id: child.id },
+        data: { deletedAt: null, deletedBy: null, updatedBy: userId },
+      });
+      await this.logAudit(child.id, 'restored_cascade', userId, 'deleted', child.executionStatus);
+    }
+  }
+
+  /**
+   * Cascade complete: when parent is marked done, mark all children done
+   */
+  async cascadeComplete(taskId: string, userId: string) {
+    const task = await this.prisma.task.findUnique({
+      where: { id: taskId, ...this.notDeleted() },
+    });
+
+    if (!task) {
+      throw new NotFoundException('Task not found');
+    }
+
+    if (task.ownerId !== userId) {
+      throw new ForbiddenException('Only the owner can cascade complete');
+    }
+
+    // Mark the task done
+    await this.prisma.task.update({
+      where: { id: taskId },
+      data: { executionStatus: 'done', updatedBy: userId },
+    });
+    await this.logAudit(taskId, 'cascade_completed', userId, task.executionStatus, 'done');
+
+    // Cascade to children
+    await this.cascadeCompleteChildren(taskId, userId);
+
+    return { message: 'Task and all children marked as done' };
+  }
+
+  private async cascadeCompleteChildren(parentId: string, userId: string) {
+    const children = await this.prisma.task.findMany({
+      where: { parentTaskId: parentId, ...this.notDeleted() },
+    });
+
+    for (const child of children) {
+      const prevStatus = child.executionStatus;
+      await this.prisma.task.update({
+        where: { id: child.id },
+        data: {
+          executionStatus: 'done',
+          updatedBy: userId,
+          ...(child.taskType === 'individual' && child.approvalStatus !== 'approved'
+            ? { approvalStatus: 'approved', approvalReviewedBy: userId, approvalReviewedAt: new Date() }
+            : {}),
+        },
+      });
+      await this.logAudit(child.id, 'cascade_completed', userId, prevStatus, 'done');
+
+      // Notify assigned staff
+      if (child.assignedTo) {
+        this.sendNotification({
+          userId: child.assignedTo,
+          triggerType: 'task_completed',
+          title: 'Task Completed',
+          message: `Task "${child.title}" has been marked as completed by the owner`,
+          entityId: child.id,
+          actorId: userId,
+        });
+      }
+
+      await this.cascadeCompleteChildren(child.id, userId);
+    }
   }
 }

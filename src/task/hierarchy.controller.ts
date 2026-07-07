@@ -327,4 +327,50 @@ export class HierarchyController {
       dto.status,
     );
   }
+
+  // ============================================================
+  // Phase 5: Soft Delete, Restore, Cascade Complete
+  // ============================================================
+
+  @Delete(':id/soft-delete')
+  @ApiOperation({ summary: 'Soft delete a task and cascade to children' })
+  @ApiHeader({ name: 'x-user-id', required: true })
+  @ApiResponse({ status: 200, description: 'Task soft deleted' })
+  async softDeleteTask(
+    @Headers('x-user-id') userId: string | undefined,
+    @Param('id') taskId: string,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.hierarchyService.softDeleteTask(taskId, userId);
+  }
+
+  @Patch(':id/restore')
+  @ApiOperation({ summary: 'Restore a soft-deleted task and its children' })
+  @ApiHeader({ name: 'x-user-id', required: true })
+  @ApiResponse({ status: 200, description: 'Task restored' })
+  async restoreTask(
+    @Headers('x-user-id') userId: string | undefined,
+    @Param('id') taskId: string,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.hierarchyService.restoreTask(taskId, userId);
+  }
+
+  @Patch(':id/cascade-complete')
+  @ApiOperation({ summary: 'Mark task and all children as done' })
+  @ApiHeader({ name: 'x-user-id', required: true })
+  @ApiResponse({ status: 200, description: 'Task and children completed' })
+  async cascadeComplete(
+    @Headers('x-user-id') userId: string | undefined,
+    @Param('id') taskId: string,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.hierarchyService.cascadeComplete(taskId, userId);
+  }
 }

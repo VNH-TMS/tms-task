@@ -66,6 +66,10 @@ model Task {
   createdBy String  @map("created_by") @db.Uuid
   updatedBy String? @map("updated_by") @db.Uuid
 
+  // Soft Delete
+  deletedAt DateTime? @map("deleted_at")
+  deletedBy String?   @map("deleted_by") @db.Uuid
+
   // Timestamps
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -78,6 +82,7 @@ model Task {
   comments          TaskComment[]
   unassignedEntries UnassignedTask[]
   approvalLogs      ApprovalAuditLog[]
+  proposals         TaskProposal[] @relation("ProposalResultTask")
 
   @@index([ownerId], map: "idx_tasks_owner_id")
   @@index([context], map: "idx_tasks_context")
@@ -93,6 +98,7 @@ model Task {
   @@index([context, ownerId], map: "idx_tasks_context_owner")
   @@index([groupId, taskType], map: "idx_tasks_group_type")
   @@index([parentTaskId, taskType], map: "idx_tasks_parent_type")
+  @@index([deletedAt], map: "idx_tasks_deleted_at")
   @@map("tasks")
 }
 
@@ -179,4 +185,40 @@ model SubtaskMember {
   @@index([subtaskId], map: "idx_subtask_members_subtask_id")
   @@index([userId], map: "idx_subtask_members_user_id")
   @@map("subtask_members")
+}
+
+/// Task proposals - staff can propose new tasks for owner approval
+/// Approved proposals create actual tasks in the hierarchy
+model TaskProposal {
+  id           String  @id @default(uuid()) @db.Uuid
+  groupId      String  @map("group_id") @db.Uuid
+  proposedBy   String  @map("proposed_by") @db.Uuid // logical FK → tms-user
+  title        String  @db.VarChar(255)
+  description  String?
+
+  // Proposal type: what kind of task is being proposed
+  proposalType String @map("proposal_type") @db.VarChar(50) // 'subtask' | 'individual'
+
+  // Review status
+  status     String    @default("pending") @db.VarChar(50) // 'pending' | 'approved' | 'rejected'
+  reviewedBy String?   @map("reviewed_by") @db.Uuid
+  reviewedAt DateTime? @map("reviewed_at")
+  feedback   String?
+
+  // If approved, link to the resulting task
+  resultTaskId String? @map("result_task_id") @db.Uuid
+
+  // Timestamps
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  resultTask Task? @relation("ProposalResultTask", fields: [resultTaskId], references: [id], onDelete: SetNull)
+
+  @@index([groupId], map: "idx_proposals_group_id")
+  @@index([proposedBy], map: "idx_proposals_proposed_by")
+  @@index([status], map: "idx_proposals_status")
+  @@index([groupId, status], map: "idx_proposals_group_status")
+  @@index([createdAt(sort: Desc)], map: "idx_proposals_created_at")
+  @@map("task_proposals")
 }

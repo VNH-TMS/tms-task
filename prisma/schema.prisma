@@ -171,6 +171,22 @@ model ApprovalAuditLog {
   @@map("approval_audit_log")
 }
 
+/// Project members - tracks which staff are assigned to work on a project (Level 1 - Group Task)
+/// Before adding staff to subtasks, they must first be added as project members
+/// This enables the workflow: Add staff to project → Add staff to subtasks → Create individual tasks
+model ProjectMember {
+  id        String   @id @default(uuid()) @db.Uuid
+  projectId String   @map("project_id") @db.Uuid // References Task.id where taskType='group'
+  userId    String   @map("user_id") @db.Uuid // logical FK → tms-user
+  addedBy   String   @map("added_by") @db.Uuid // logical FK → tms-user
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@unique([projectId, userId], map: "uq_project_member")
+  @@index([projectId], map: "idx_project_members_project_id")
+  @@index([userId], map: "idx_project_members_user_id")
+  @@map("project_members")
+}
+
 /// Subtask members - tracks which staff are assigned to work on a subtask (Level 2)
 /// Before creating individual tasks for a staff, they must be added as a subtask member
 /// This enables the workflow: Add staff to subtask → Create individual tasks for that staff

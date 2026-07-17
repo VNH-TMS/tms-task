@@ -175,8 +175,23 @@ export class HierarchyService {
       throw new BadRequestException('Parent must be a subtask');
     }
 
-    if (subtask.ownerId !== userId) {
-      throw new ForbiddenException('Only group owner can create individual tasks');
+    // Check authorization: Owner OR ProjectMember
+    let isAuthorized = subtask.ownerId === userId;
+    
+    if (!isAuthorized && subtask.parentTaskId) {
+      const isProjectMember = await this.prisma.projectMember.findUnique({
+        where: {
+          projectId_userId: {
+            projectId: subtask.parentTaskId, // The GroupTask / Project ID
+            userId,
+          },
+        },
+      });
+      if (isProjectMember) isAuthorized = true;
+    }
+
+    if (!isAuthorized) {
+      throw new ForbiddenException('Only group owner or project members can create individual tasks');
     }
 
     // Verify assignee is in the group (call group service via HTTP or assume validation)
@@ -506,8 +521,23 @@ export class HierarchyService {
       throw new BadRequestException('Only individual tasks can be approved');
     }
 
-    if (task.ownerId !== reviewerId) {
-      throw new ForbiddenException('Only group owner can approve tasks');
+    // Check authorization: Owner OR ProjectMember
+    let isAuthorized = task.ownerId === reviewerId;
+    
+    if (!isAuthorized && task.parentTask?.parentTaskId) {
+      const isProjectMember = await this.prisma.projectMember.findUnique({
+        where: {
+          projectId_userId: {
+            projectId: task.parentTask.parentTaskId, // The GroupTask / Project ID
+            userId: reviewerId,
+          },
+        },
+      });
+      if (isProjectMember) isAuthorized = true;
+    }
+
+    if (!isAuthorized) {
+      throw new ForbiddenException('Only group owner or project members can approve tasks');
     }
 
     if (task.approvalStatus === 'approved') {
@@ -572,6 +602,7 @@ export class HierarchyService {
 
     const task = await this.prisma.task.findUnique({
       where: { id: taskId, ...this.notDeleted() },
+      include: { parentTask: true },
     });
 
     if (!task) {
@@ -582,8 +613,23 @@ export class HierarchyService {
       throw new BadRequestException('Only individual tasks can be rejected');
     }
 
-    if (task.ownerId !== reviewerId) {
-      throw new ForbiddenException('Only group owner can reject tasks');
+    // Check authorization: Owner OR ProjectMember
+    let isAuthorized = task.ownerId === reviewerId;
+    
+    if (!isAuthorized && task.parentTask?.parentTaskId) {
+      const isProjectMember = await this.prisma.projectMember.findUnique({
+        where: {
+          projectId_userId: {
+            projectId: task.parentTask.parentTaskId, // The GroupTask / Project ID
+            userId: reviewerId,
+          },
+        },
+      });
+      if (isProjectMember) isAuthorized = true;
+    }
+
+    if (!isAuthorized) {
+      throw new ForbiddenException('Only group owner or project members can reject tasks');
     }
 
     // Update task

@@ -49,4 +49,8 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   get taskProposal() {
     return this.client.taskProposal;
   }
+
+  get projectMember() {
+    return this.client.projectMember;
+  }
 }

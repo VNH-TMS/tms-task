@@ -177,7 +177,7 @@ export class HierarchyService {
 
     // Check authorization: Owner OR ProjectMember
     let isAuthorized = subtask.ownerId === userId;
-    
+
     if (!isAuthorized && subtask.parentTaskId) {
       const isProjectMember = await this.prisma.projectMember.findUnique({
         where: {
@@ -191,11 +191,10 @@ export class HierarchyService {
     }
 
     if (!isAuthorized) {
-      throw new ForbiddenException('Only group owner or project members can create individual tasks');
+      throw new ForbiddenException(
+        'Only group owner or project members can create individual tasks',
+      );
     }
-
-    // Verify assignee is in the group (call group service via HTTP or assume validation)
-    // For now, trust that frontend already validated this
 
     // Inherit requiresEvidence from subtask if not explicitly set
     const requiresEvidence =
@@ -348,7 +347,10 @@ export class HierarchyService {
     let newStatus = 'todo';
     if (allDone) {
       newStatus = 'done';
-    } else if (anyProcessing || individualTasks.some((t) => t.executionStatus === 'done')) {
+    } else if (
+      anyProcessing ||
+      individualTasks.some((t) => t.executionStatus === 'done')
+    ) {
       newStatus = 'processing';
     }
 
@@ -523,7 +525,7 @@ export class HierarchyService {
 
     // Check authorization: Owner OR ProjectMember
     let isAuthorized = task.ownerId === reviewerId;
-    
+
     if (!isAuthorized && task.parentTask?.parentTaskId) {
       const isProjectMember = await this.prisma.projectMember.findUnique({
         where: {
@@ -537,7 +539,9 @@ export class HierarchyService {
     }
 
     if (!isAuthorized) {
-      throw new ForbiddenException('Only group owner or project members can approve tasks');
+      throw new ForbiddenException(
+        'Only group owner or project members can approve tasks',
+      );
     }
 
     if (task.approvalStatus === 'approved') {
@@ -565,7 +569,13 @@ export class HierarchyService {
     });
 
     // Log approval action
-    await this.logAudit(taskId, 'approved', reviewerId, task.approvalStatus || 'pending', 'approved');
+    await this.logAudit(
+      taskId,
+      'approved',
+      reviewerId,
+      task.approvalStatus || 'pending',
+      'approved',
+    );
 
     // Notify assigned staff
     if (task.assignedTo) {
@@ -615,7 +625,7 @@ export class HierarchyService {
 
     // Check authorization: Owner OR ProjectMember
     let isAuthorized = task.ownerId === reviewerId;
-    
+
     if (!isAuthorized && task.parentTask?.parentTaskId) {
       const isProjectMember = await this.prisma.projectMember.findUnique({
         where: {
@@ -629,7 +639,9 @@ export class HierarchyService {
     }
 
     if (!isAuthorized) {
-      throw new ForbiddenException('Only group owner or project members can reject tasks');
+      throw new ForbiddenException(
+        'Only group owner or project members can reject tasks',
+      );
     }
 
     // Update task
@@ -646,7 +658,14 @@ export class HierarchyService {
     });
 
     // Log rejection action
-    await this.logAudit(taskId, 'rejected', reviewerId, task.approvalStatus || 'pending', 'rejected', feedback);
+    await this.logAudit(
+      taskId,
+      'rejected',
+      reviewerId,
+      task.approvalStatus || 'pending',
+      'rejected',
+      feedback,
+    );
 
     // Notify assigned staff
     if (task.assignedTo) {
@@ -742,7 +761,9 @@ export class HierarchyService {
     }
 
     if (task.taskType !== 'individual') {
-      throw new BadRequestException('Only individual tasks can be updated this way');
+      throw new BadRequestException(
+        'Only individual tasks can be updated this way',
+      );
     }
 
     if (task.assignedTo !== userId) {
@@ -804,7 +825,13 @@ export class HierarchyService {
     });
 
     // Audit
-    await this.logAudit(taskId, 'soft_deleted', userId, task.executionStatus, 'deleted');
+    await this.logAudit(
+      taskId,
+      'soft_deleted',
+      userId,
+      task.executionStatus,
+      'deleted',
+    );
 
     return deleted;
   }
@@ -812,7 +839,11 @@ export class HierarchyService {
   /**
    * Recursively soft delete all children of a task
    */
-  private async cascadeSoftDelete(parentId: string, userId: string, now: Date) {
+  private async cascadeSoftDelete(
+    parentId: string,
+    userId: string,
+    now: Date,
+  ) {
     const children = await this.prisma.task.findMany({
       where: { parentTaskId: parentId, ...this.notDeleted() },
     });
@@ -825,7 +856,13 @@ export class HierarchyService {
         where: { id: child.id },
         data: { deletedAt: now, deletedBy: userId, updatedBy: userId },
       });
-      await this.logAudit(child.id, 'soft_deleted_cascade', userId, child.executionStatus, 'deleted');
+      await this.logAudit(
+        child.id,
+        'soft_deleted_cascade',
+        userId,
+        child.executionStatus,
+        'deleted',
+      );
     }
   }
 
@@ -858,7 +895,13 @@ export class HierarchyService {
       data: { deletedAt: null, deletedBy: null, updatedBy: userId },
     });
 
-    await this.logAudit(taskId, 'restored', userId, 'deleted', restored.executionStatus);
+    await this.logAudit(
+      taskId,
+      'restored',
+      userId,
+      'deleted',
+      restored.executionStatus,
+    );
 
     return restored;
   }
@@ -874,7 +917,13 @@ export class HierarchyService {
         where: { id: child.id },
         data: { deletedAt: null, deletedBy: null, updatedBy: userId },
       });
-      await this.logAudit(child.id, 'restored_cascade', userId, 'deleted', child.executionStatus);
+      await this.logAudit(
+        child.id,
+        'restored_cascade',
+        userId,
+        'deleted',
+        child.executionStatus,
+      );
     }
   }
 
@@ -899,7 +948,13 @@ export class HierarchyService {
       where: { id: taskId },
       data: { executionStatus: 'done', updatedBy: userId },
     });
-    await this.logAudit(taskId, 'cascade_completed', userId, task.executionStatus, 'done');
+    await this.logAudit(
+      taskId,
+      'cascade_completed',
+      userId,
+      task.executionStatus,
+      'done',
+    );
 
     // Cascade to children
     await this.cascadeCompleteChildren(taskId, userId);
@@ -919,12 +974,23 @@ export class HierarchyService {
         data: {
           executionStatus: 'done',
           updatedBy: userId,
-          ...(child.taskType === 'individual' && child.approvalStatus !== 'approved'
-            ? { approvalStatus: 'approved', approvalReviewedBy: userId, approvalReviewedAt: new Date() }
+          ...(child.taskType === 'individual' &&
+          child.approvalStatus !== 'approved'
+            ? {
+                approvalStatus: 'approved',
+                approvalReviewedBy: userId,
+                approvalReviewedAt: new Date(),
+              }
             : {}),
         },
       });
-      await this.logAudit(child.id, 'cascade_completed', userId, prevStatus, 'done');
+      await this.logAudit(
+        child.id,
+        'cascade_completed',
+        userId,
+        prevStatus,
+        'done',
+      );
 
       // Notify assigned staff
       if (child.assignedTo) {
@@ -943,7 +1009,7 @@ export class HierarchyService {
   }
 
   // ============================================================
-  // Project Member CRUD
+  // Project Member CRUD (NEW)
   // ============================================================
 
   /**
@@ -979,14 +1045,12 @@ export class HierarchyService {
     if (projectTask.taskType !== 'group') {
       throw new BadRequestException('Task must be a group task (project)');
     }
-
     const existing = await this.prisma.projectMember.findFirst({
       where: { projectId, userId: memberUserId },
     });
     if (existing) {
       throw new BadRequestException('User is already a project member');
     }
-
     return this.prisma.projectMember.create({
       data: { projectId, userId: memberUserId, addedBy },
     });
@@ -1011,16 +1075,13 @@ export class HierarchyService {
         'Only the project owner can remove members',
       );
     }
-
     const member = await this.prisma.projectMember.findFirst({
       where: { projectId, userId: memberUserId },
     });
     if (!member) {
       throw new NotFoundException('Member not found in this project');
     }
-
     await this.prisma.projectMember.delete({ where: { id: member.id } });
-
     return { message: 'Member removed from project successfully' };
   }
 }

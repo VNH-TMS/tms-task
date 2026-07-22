@@ -373,4 +373,40 @@ export class HierarchyController {
     }
     return this.hierarchyService.cascadeComplete(taskId, userId);
   }
+
+  // ============================================================
+  // Project Member CRUD
+  // ============================================================
+
+  @Get('group-tasks/:id/members')
+  @ApiOperation({ summary: 'Get project members' })
+  @ApiHeader({ name: 'x-user-id', required: true })
+  getProjectMembers(
+    @Param('id') id: string,
+    @Headers('x-user-id') userId: string,
+  ) {
+    return this.hierarchyService.getProjectMembers(id, userId);
+  }
+
+  @Post('group-tasks/:id/members')
+  @ApiOperation({ summary: 'Add a member to a project' })
+  @ApiHeader({ name: 'x-user-id', required: true })
+  addProjectMember(
+    @Param('id') id: string,
+    @Body() body: { userId: string },
+    @Headers('x-user-id') userId: string,
+  ) {
+    return this.hierarchyService.addProjectMember(id, body.userId, userId);
+  }
+
+  @Delete('group-tasks/:id/members/:userId')
+  @ApiOperation({ summary: 'Remove a member from a project' })
+  @ApiHeader({ name: 'x-user-id', required: true })
+  removeProjectMember(
+    @Param('id') id: string,
+    @Param('userId') memberId: string,
+    @Headers('x-user-id') userId: string,
+  ) {
+    return this.hierarchyService.removeProjectMember(id, memberId, userId);
+  }
 }

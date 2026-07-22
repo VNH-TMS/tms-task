@@ -941,4 +941,86 @@ export class HierarchyService {
       await this.cascadeCompleteChildren(child.id, userId);
     }
   }
+
+  // ============================================================
+  // Project Member CRUD
+  // ============================================================
+
+  /**
+   * Get all members of a project (group task)
+   */
+  async getProjectMembers(projectId: string, userId: string) {
+    const projectTask = await this.prisma.task.findUnique({
+      where: { id: projectId, ...this.notDeleted() },
+    });
+    if (!projectTask) {
+      throw new NotFoundException('Project not found');
+    }
+    return this.prisma.projectMember.findMany({
+      where: { projectId },
+      orderBy: { createdAt: 'asc' },
+    });
+  }
+
+  /**
+   * Add a member to a project (group task)
+   */
+  async addProjectMember(
+    projectId: string,
+    memberUserId: string,
+    addedBy: string,
+  ) {
+    const projectTask = await this.prisma.task.findUnique({
+      where: { id: projectId, ...this.notDeleted() },
+    });
+    if (!projectTask) {
+      throw new NotFoundException('Project not found');
+    }
+    if (projectTask.taskType !== 'group') {
+      throw new BadRequestException('Task must be a group task (project)');
+    }
+
+    const existing = await this.prisma.projectMember.findFirst({
+      where: { projectId, userId: memberUserId },
+    });
+    if (existing) {
+      throw new BadRequestException('User is already a project member');
+    }
+
+    return this.prisma.projectMember.create({
+      data: { projectId, userId: memberUserId, addedBy },
+    });
+  }
+
+  /**
+   * Remove a member from a project
+   */
+  async removeProjectMember(
+    projectId: string,
+    memberUserId: string,
+    requesterId: string,
+  ) {
+    const projectTask = await this.prisma.task.findUnique({
+      where: { id: projectId, ...this.notDeleted() },
+    });
+    if (!projectTask) {
+      throw new NotFoundException('Project not found');
+    }
+    if (projectTask.ownerId !== requesterId) {
+      throw new ForbiddenException(
+        'Only the project owner can remove members',
+      );
+    }
+
+    const member = await this.prisma.projectMember.findFirst({
+      where: { projectId, userId: memberUserId },
+    });
+    if (!member) {
+      throw new NotFoundException('Member not found in this project');
+    }
+
+    await this.prisma.projectMember.delete({ where: { id: member.id } });
+
+    return { message: 'Member removed from project successfully' };
+  }
 }

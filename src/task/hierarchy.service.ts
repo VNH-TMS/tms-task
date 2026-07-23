@@ -1084,4 +1084,108 @@ export class HierarchyService {
     await this.prisma.projectMember.delete({ where: { id: member.id } });
     return { message: 'Member removed from project successfully' };
   }
+
+  // ============================================================
+  // Single-item CRUD for Subtasks and Individual Tasks
+  // ============================================================
+
+  async getSubtaskById(subtaskId: string) {
+    const subtask = await this.prisma.task.findUnique({
+      where: { id: subtaskId, ...this.notDeleted() },
+      include: {
+        childTasks: { where: { ...this.notDeleted() } },
+      },
+    });
+    if (!subtask || subtask.taskType !== 'subtask') {
+      throw new NotFoundException('Subtask not found');
+    }
+    const members = await this.prisma.subtaskMember.findMany({
+      where: { subtaskId },
+    });
+    return { ...subtask, subtaskMembers: members };
+  }
+
+  async updateSubtask(subtaskId: string, data: Record<string, any>, userId: string) {
+    const subtask = await this.prisma.task.findUnique({
+      where: { id: subtaskId, ...this.notDeleted() },
+      include: { parentTask: true },
+    });
+    if (!subtask || subtask.taskType !== 'subtask') {
+      throw new NotFoundException('Subtask not found');
+    }
+    if (subtask.parentTask?.ownerId !== userId) {
+      throw new ForbiddenException('Only the project owner can update subtasks');
+    }
+    const { taskType, id, parentTaskId, ownerId, ...safeData } = data;
+    return this.prisma.task.update({
+      where: { id: subtaskId },
+      data: safeData,
+    });
+  }
+
+  async deleteSubtask(subtaskId: string, userId: string) {
+    const subtask = await this.prisma.task.findUnique({
+      where: { id: subtaskId, ...this.notDeleted() },
+      include: { parentTask: true },
+    });
+    if (!subtask || subtask.taskType !== 'subtask') {
+      throw new NotFoundException('Subtask not found');
+    }
+    if (subtask.parentTask?.ownerId !== userId) {
+      throw new ForbiddenException('Only the project owner can delete subtasks');
+    }
+    await this.prisma.task.update({
+      where: { id: subtaskId },
+      data: { deletedAt: new Date() },
+    });
+    return { message: 'Subtask deleted successfully' };
+  }
+
+  async getIndividualTaskById(taskId: string) {
+    const task = await this.prisma.task.findUnique({
+      where: { id: taskId, ...this.notDeleted() },
+    });
+    if (!task || task.taskType !== 'individual') {
+      throw new NotFoundException('Individual task not found');
+    }
+    return task;
+  }
+
+  async updateIndividualTask(taskId: string, data: Record<string, any>, userId: string) {
+    const task = await this.prisma.task.findUnique({
+      where: { id: taskId, ...this.notDeleted() },
+      include: { parentTask: { include: { parentTask: true } } },
+    });
+    if (!task || task.taskType !== 'individual') {
+      throw new NotFoundException('Individual task not found');
+    }
+    const groupTask = task.parentTask?.parentTask;
+    if (groupTask?.ownerId !== userId && task.assignedTo !== userId) {
+      throw new ForbiddenException('Only the project owner or assignee can update this task');
+    }
+    const { taskType, id, parentTaskId, ownerId, ...safeData } = data;
+    return this.prisma.task.update({
+      where: { id: taskId },
+      data: safeData,
+    });
+  }
+
+  async deleteIndividualTask(taskId: string, userId: string) {
+    const task = await this.prisma.task.findUnique({
+      where: { id: taskId, ...this.notDeleted() },
+      include: { parentTask: { include: { parentTask: true } } },
+    });
+    if (!task || task.taskType !== 'individual') {
+      throw new NotFoundException('Individual task not found');
+    }
+    const groupTask = task.parentTask?.parentTask;
+    if (groupTask?.ownerId !== userId) {
+      throw new ForbiddenException('Only the project owner can delete individual tasks');
+    }
+    await this.prisma.task.update({
+      where: { id: taskId },
+      data: { deletedAt: new Date() },
+    });
+    return { message: 'Individual task deleted successfully' };
+  }
 }

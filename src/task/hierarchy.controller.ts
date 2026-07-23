@@ -409,4 +409,78 @@ export class HierarchyController {
   ) {
     return this.hierarchyService.removeProjectMember(id, memberId, userId);
   }
+
+  // ============================================================
+  // Single-item CRUD: Subtasks
+  // ============================================================
+
+  @Get('subtasks/:id')
+  @ApiOperation({ summary: 'Get a single subtask by ID' })
+  async getSubtaskById(@Param('id') id: string) {
+    return this.hierarchyService.getSubtaskById(id);
+  }
+
+  @Patch('subtasks/:id')
+  @ApiOperation({ summary: 'Update a subtask' })
+  @ApiHeader({ name: 'x-user-id', required: true })
+  async updateSubtask(
+    @Param('id') id: string,
+    @Body() body: Record<string, any>,
+    @Headers('x-user-id') userId: string | undefined,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.hierarchyService.updateSubtask(id, body, userId);
+  }
+
+  @Delete('subtasks/:id')
+  @ApiOperation({ summary: 'Delete a subtask (soft delete)' })
+  @ApiHeader({ name: 'x-user-id', required: true })
+  async deleteSubtask(
+    @Param('id') id: string,
+    @Headers('x-user-id') userId: string | undefined,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.hierarchyService.deleteSubtask(id, userId);
+  }
+
+  // ============================================================
+  // Single-item CRUD: Individual Tasks
+  // ============================================================
+
+  @Get('individual-tasks/:id')
+  @ApiOperation({ summary: 'Get a single individual task by ID' })
+  async getIndividualTaskById(@Param('id') id: string) {
+    return this.hierarchyService.getIndividualTaskById(id);
+  }
+
+  @Patch('individual-tasks/:id')
+  @ApiOperation({ summary: 'Update an individual task' })
+  @ApiHeader({ name: 'x-user-id', required: true })
+  async updateIndividualTask(
+    @Param('id') id: string,
+    @Body() body: Record<string, any>,
+    @Headers('x-user-id') userId: string | undefined,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.hierarchyService.updateIndividualTask(id, body, userId);
+  }
+
+  @Delete('individual-tasks/:id')
+  @ApiOperation({ summary: 'Delete an individual task (soft delete)' })
+  @ApiHeader({ name: 'x-user-id', required: true })
+  async deleteIndividualTask(
+    @Param('id') id: string,
+    @Headers('x-user-id') userId: string | undefined,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.hierarchyService.deleteIndividualTask(id, userId);
+  }
 }

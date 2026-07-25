@@ -6,6 +6,7 @@ import {
   Patch,
   Body,
   Param,
+  Query,
   Headers,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -24,6 +25,57 @@ import {
 @Controller('tasks/hierarchy')
 export class HierarchyController {
   constructor(private readonly hierarchyService: HierarchyService) {}
+
+  // ============================================================
+  // Group Task (Project) CRUD
+  // ============================================================
+
+  /**
+   * List all projects (group tasks) for a group
+   * GET /tasks/hierarchy/group-tasks?groupId=xxx
+   */
+  @Get('group-tasks')
+  @ApiOperation({
+    summary: 'List Group Tasks (Projects)',
+    description: 'Get all top-level group tasks (projects) for a given group.',
+  })
+  @ApiResponse({ status: 200, description: 'Projects retrieved successfully' })
+  async listGroupTasks(@Query('groupId') groupId: string) {
+    if (!groupId) {
+      return [];
+    }
+    return this.hierarchyService.findProjectsByGroupId(groupId);
+  }
+
+  /**
+   * Create a new project (group task)
+   * POST /tasks/hierarchy/group-tasks
+   */
+  @Post('group-tasks')
+  @ApiOperation({
+    summary: 'Create Group Task (Project)',
+    description: 'Create a new top-level group task (project) for a group.',
+  })
+  @ApiHeader({ name: 'x-user-id', required: true })
+  @ApiResponse({ status: 201, description: 'Project created successfully' })
+  async createGroupTask(
+    @Headers('x-user-id') userId: string | undefined,
+    @Body() body: { groupId: string; title: string; description?: string },
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.hierarchyService.createProject(
+      body.groupId,
+      body.title,
+      userId,
+      body.description,
+    );
+  }
+
+  // ============================================================
+  // Subtask (Level 2) CRUD
+  // ============================================================
 
   /**
    * Create a Subtask (Level 2: Phase/Milestone) under a Group Task

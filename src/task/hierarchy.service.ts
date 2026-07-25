@@ -94,6 +94,71 @@ export class HierarchyService {
     return { deletedAt: null } as const;
   }
 
+  // ============================================================
+  // Group Task (Project) CRUD
+  // ============================================================
+
+  /**
+   * Find all top-level group tasks (projects) for a given groupId
+   * Returns them with their subtask children mapped to 'subtasks'
+   */
+  async findProjectsByGroupId(groupId: string) {
+    const projects = await this.prisma.task.findMany({
+      where: {
+        groupId,
+        taskType: 'group',
+        parentTaskId: null,
+        ...this.notDeleted(),
+      },
+      include: {
+        childTasks: {
+          where: { ...this.notDeleted() },
+          orderBy: { orderIndex: 'asc' },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    // Map 'childTasks' relation to 'subtasks' for frontend compatibility
+    return projects.map((p) => {
+      const { childTasks, ...rest } = p;
+      return { ...rest, subtasks: childTasks };
+    });
+  }
+
+  /**
+   * Create a top-level group task (project) for a given groupId
+   */
+  async createProject(
+    groupId: string,
+    title: string,
+    userId: string,
+    description?: string,
+  ) {
+    const project = await this.prisma.task.create({
+      data: {
+        title,
+        description: description ?? null,
+        context: 'group',
+        taskType: 'group',
+        ownerId: userId,
+        groupId,
+        parentTaskId: null,
+        executionStatus: 'todo',
+        createdBy: userId,
+      },
+    });
+
+    await this.logAudit(project.id, 'created', userId, null, 'todo');
+
+    // Return with empty subtasks array for frontend compatibility
+    return { ...project, subtasks: [] };
+  }
+
+  // ============================================================
+  // Subtask (Level 2) CRUD
+  // ============================================================
+
   /**
    * Create a Subtask (Level 2) under a Group Task
    */

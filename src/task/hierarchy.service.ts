@@ -842,8 +842,19 @@ export class HierarchyService {
       );
     }
 
-    // Valid transitions for individual tasks: todo → processing
-    if (task.executionStatus === 'todo' && newStatus === 'processing') {
+    // Valid transitions for individual tasks:
+    // todo → processing (start working)
+    // processing → todo (move back)
+    // rejected → todo (retry after rejection)
+    // rejected → processing (retry after rejection)
+    const allowedTransitions: Record<string, string[]> = {
+      todo: ['processing'],
+      processing: ['todo'],
+      rejected: ['todo', 'processing'],
+    };
+
+    const allowed = allowedTransitions[task.executionStatus];
+    if (allowed && allowed.includes(newStatus)) {
       return this.prisma.task.update({
         where: { id: taskId },
         data: {

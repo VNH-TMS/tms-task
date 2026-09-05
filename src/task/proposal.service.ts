@@ -3,9 +3,13 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { CreateProposalDto, ReviewProposalDto } from './dto/index.js';
+
+const NOTIFICATION_SERVICE_URL =
+  process.env.NOTIFICATION_SERVICE_URL || 'http://localhost:3040';
 
 /**
  * Service handling task proposals:
@@ -15,7 +19,46 @@ import { CreateProposalDto, ReviewProposalDto } from './dto/index.js';
  */
 @Injectable()
 export class ProposalService {
+  private readonly logger = new Logger(ProposalService.name);
+
   constructor(private readonly prisma: PrismaService) {}
+
+  // ============================================================
+  // Notification Helper
+  // ============================================================
+  private async sendNotification(payload: {
+    userId: string;
+    triggerType: string;
+    title: string;
+    message: string;
+    entityType?: string;
+    entityId?: string;
+    actorId?: string;
+    link?: string;
+  }) {
+    try {
+      const res = await fetch(`${NOTIFICATION_SERVICE_URL}/notifications`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: payload.userId,
+          triggerType: payload.triggerType,
+          recipientScope: 'individual',
+          title: payload.title,
+          message: payload.message,
+          entityType: payload.entityType || 'task_proposal',
+          entityId: payload.entityId,
+          actorId: payload.actorId,
+          link: payload.link,
+        }),
+      });
+      if (!res.ok) {
+        this.logger.warn(`Notification send failed: ${res.status}`);
+      }
+    } catch (err) {
+      this.logger.warn(`Notification service unreachable: ${err}`);
+    }
+  }
 
   /**
    * Create a new task proposal
@@ -31,6 +74,30 @@ export class ProposalService {
         status: 'pending',
       },
     });
+
+    // Fetch group to get ownerId for notification
+    const group = await this.prisma.task.findFirst({
+      where: {
+        groupId: dto.groupId,
+        taskType: 'group',
+        deletedAt: null,
+      },
+      select: { ownerId: true },
+    });
+
+    if (group?.ownerId) {
+      // Notify owner about new task proposal
+      await this.sendNotification({
+        userId: group.ownerId,
+        triggerType: 'TASK_PROPOSAL_RECEIVED',
+        title: 'Đề xuất task mới',
+        message: `Có đề xuất task "${dto.title}" từ thành viên trong nhóm`,
+        entityType: 'task_proposal',
+        entityId: proposal.id,
+        actorId: dto.proposedBy,
+        link: `/dashboard/proposals`,
+      });
+    }
 
     return proposal;
   }
@@ -108,6 +175,21 @@ export class ProposalService {
           feedback: dto.feedback,
         },
       });
+
+      // Notify proposer about rejection
+      await this.sendNotification({
+        userId: proposal.proposedBy,
+        triggerType: 'TASK_PROPOSAL_REJECTED',
+        title: 'Đề xuất task bị từ chối',
+        message: dto.feedback
+          ? `Đề xuất "${proposal.title}" đã bị từ chối. Lý do: ${dto.feedback}`
+          : `Đề xuất "${proposal.title}" đã bị từ chối`,
+        entityType: 'task_proposal',
+        entityId: proposalId,
+        actorId: dto.reviewedBy,
+        link: `/dashboard/proposals`,
+      });
+
       return updated;
     }
 
@@ -204,6 +286,18 @@ export class ProposalService {
           resultTaskId: resultTask?.id,
         },
         include: { resultTask: true },
+      });
+
+      // Notify proposer about approval
+      await this.sendNotification({
+        userId: proposal.proposedBy,
+        triggerType: 'TASK_PROPOSAL_APPROVED',
+        title: 'Đề xuất task được phê duyệt',
+        message: `Đề xuất "${proposal.title}" đã được duyệt và tạo thành task`,
+        entityType: 'task',
+        entityId: resultTask?.id,
+        actorId: dto.reviewedBy,
+        link: `/dashboard/groups/${proposal.groupId}`,
       });
 
       return updated;

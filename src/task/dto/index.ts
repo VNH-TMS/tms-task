@@ -12,3 +12,10 @@ export { RejectTaskDto } from './reject-task.dto.js';
 export { UpdateIndividualStatusDto } from './update-individual-status.dto.js';
 export { CreateProposalDto } from './create-proposal.dto.js';
 export { ReviewProposalDto } from './review-proposal.dto.js';
+export {
+  BulkImportGroupTaskRowDto,
+  BulkImportGroupTaskDto,
+  ImportRowError,
+  BulkImportResultDto,
+  StaffInvitationPreview,
+} from './bulk-import-group-task.dto.js';

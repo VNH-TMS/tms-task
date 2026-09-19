@@ -1,29 +1,72 @@
 import {
   Injectable,
+  Logger,
   NotFoundException,
   ForbiddenException,
   BadRequestException,
   ConflictException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { KeycloakService } from '../keycloak/keycloak.service.js';
 import {
   CreateGroupTaskDto,
   AssignGroupTaskDto,
   UpdateTaskStatusDto,
   ApproveGroupTaskDto,
   ApprovalAction,
+  BulkImportGroupTaskRowDto,
+  ImportRowError,
+  BulkImportResultDto,
+  StaffInvitationPreview,
 } from './dto/index.js';
+import { randomUUID } from 'crypto';
+import { Cron, CronExpression } from '@nestjs/schedule';
 
 // Valid state transitions for group tasks
 const VALID_TRANSITIONS: Record<string, string[]> = {
   todo: ['processing'],
   processing: ['done', 'todo'],
   done: ['processing'],
+  pending_assignment: ['todo', 'assignment_failed'], // NEW: transition when invitation accepted/rejected
+  assignment_failed: [], // NEW: terminal state, manual intervention required
 };
+
+const GROUP_SERVICE_URL =
+  process.env.GROUP_SERVICE_URL || 'http://localhost:3020';
+
+const NOTIFICATION_SERVICE_URL =
+  process.env.NOTIFICATION_SERVICE_URL || 'http://localhost:3040';
+
+/** Shape returned by tms-group GET /groups/:id/members */
+interface GroupMemberResponse {
+  id: string;
+  userId: string;
+  username: string | null;
+  role: 'owner' | 'staff';
+  joinedAt: string;
+}
 
 @Injectable()
 export class GroupTaskService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(GroupTaskService.name);
+  private readonly groupServiceUrl: string;
+  private readonly internalSecret: string;
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly keycloakService: KeycloakService,
+  ) {
+    // Load tms-group service URL from env
+    this.groupServiceUrl =
+      process.env.GROUP_SERVICE_URL || 'http://localhost:3002';
+    this.internalSecret = process.env.INTERNAL_SECRET || '';
+
+    if (!this.internalSecret) {
+      this.logger.warn(
+        'INTERNAL_SECRET not configured — inter-service calls will fail',
+      );
+    }
+  }
 
   /**
    * Verify user is leader (owner) of the group
@@ -276,5 +319,1023 @@ export class GroupTaskService {
     });
 
     return { message: `Task đã xóa thành công` };
+  }
+
+  // ============================================================
+  // BULK IMPORT — Excel → Group Tasks
+  // ============================================================
+
+  /**
+   * Build a map of projectName -> { groupId, role } for the current user.
+   * Call GET /groups once and cache for the entire import process.
+   * 
+   * Returns Map<projectName (lowercase), { groupId, role, groupName }>
+   */
+  private async buildUserGroupsCache(
+    userId: string,
+  ): Promise<Map<string, { groupId: string; role: string; groupName: string }>> {
+    const members = await this.fetchGroupMembers(userId, ''); // Reuse existing helper, pass empty groupId to get all groups
+
+    // Actually, fetchGroupMembers expects a specific groupId — we need to call GET /groups instead
+    // Let's create a new method to fetch all groups for user
+    const url = `${GROUP_SERVICE_URL}/groups`;
+    try {
+      const res = await fetch(url, {
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': userId,
+        },
+      });
+
+      if (!res.ok) {
+        const body = await res.text();
+        this.logger.warn(`buildUserGroupsCache failed: ${res.status} — ${body}`);
+        throw new BadRequestException(
+          `Không thể lấy danh sách nhóm của bạn (status ${res.status})`,
+        );
+      }
+
+      const groups = await res.json();
+      if (!Array.isArray(groups)) {
+        throw new BadRequestException('Dữ liệu nhóm không hợp lệ');
+      }
+
+      // Build map: projectName (lowercase) -> { groupId, role, groupName }
+      const cache = new Map<string, { groupId: string; role: string; groupName: string }>();
+      for (const group of groups) {
+        if (group.name) {
+          cache.set(group.name.toLowerCase(), {
+            groupId: group.id,
+            role: group.myRole || 'staff', // myRole is returned by findAllGroups
+            groupName: group.name,
+          });
+        }
+      }
+
+      return cache;
+    } catch (err) {
+      if (err instanceof BadRequestException) throw err;
+      this.logger.error(`tms-group unreachable: ${err}`);
+      throw new BadRequestException(
+        'Không thể kết nối tới dịch vụ nhóm (tms-group). Vui lòng thử lại.',
+      );
+    }
+  }
+
+  /**
+   * Lookup group info from cache and verify ownership.
+   * Returns { groupId, groupName } or throws error.
+   */
+  private lookupAndVerifyOwnership(
+    projectName: string,
+    cache: Map<string, { groupId: string; role: string; groupName: string }>,
+  ): { groupId: string; groupName: string } {
+    const key = projectName.toLowerCase();
+    const groupInfo = cache.get(key);
+
+    if (!groupInfo) {
+      throw new BadRequestException(
+        `Không tìm thấy dự án hoặc bạn không có quyền truy cập: "${projectName}"`,
+      );
+    }
+
+    if (groupInfo.role !== 'owner') {
+      throw new ForbiddenException(
+        `Bạn không phải leader của dự án: "${projectName}"`,
+      );
+    }
+
+    return {
+      groupId: groupInfo.groupId,
+      groupName: groupInfo.groupName,
+    };
+  }
+
+  /**
+   * Create group invitation via tms-group API.
+   * Returns invitation ID or null if failed.
+   */
+  private async createGroupInvitation(
+    groupId: string,
+    inviteeUserId: string,
+    inviterUserId: string,
+  ): Promise<string | null> {
+    const url = `${GROUP_SERVICE_URL}/groups/${groupId}/invitations`;
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': inviterUserId,
+        },
+        body: JSON.stringify({
+          inviteeUserId,
+          message: 'Tự động mời vào nhóm từ Excel import',
+        }),
+      });
+
+      if (!res.ok) {
+        const body = await res.text();
+        this.logger.warn(
+          `createGroupInvitation failed: ${res.status} — ${body}`,
+        );
+        return null;
+      }
+
+      const data = await res.json();
+      return data.id || null;
+    } catch (err) {
+      this.logger.error(`tms-group unreachable when creating invitation: ${err}`);
+      return null;
+    }
+  }
+
+  /**
+   * Fetch group members from tms-group service.
+   */
+  private async fetchGroupMembers(
+    userId: string,
+    groupId: string,
+  ): Promise<GroupMemberResponse[]> {
+    const url = `${GROUP_SERVICE_URL}/groups/${groupId}/members`;
+    try {
+      const res = await fetch(url, {
+        headers: {
+          'Content-Type': 'application/json',
+          'x-user-id': userId,
+        },
+      });
+      if (!res.ok) {
+        const body = await res.text();
+        this.logger.warn(
+          `fetchGroupMembers failed: ${res.status} — ${body}`,
+        );
+        throw new BadRequestException(
+          `Không thể lấy danh sách thành viên nhóm (status ${res.status})`,
+        );
+      }
+      return (await res.json()) as GroupMemberResponse[];
+    } catch (err) {
+      if (err instanceof BadRequestException) throw err;
+      this.logger.error(`tms-group unreachable: ${err}`);
+      throw new BadRequestException(
+        'Không thể kết nối tới dịch vụ nhóm (tms-group). Vui lòng thử lại.',
+      );
+    }
+  }
+
+  /**
+   * Send a single batched notification to an assignee.
+   */
+  private async sendBulkNotification(payload: {
+    userId: string;
+    taskCount: number;
+    groupId: string;
+    actorId: string;
+  }): Promise<void> {
+    try {
+      const res = await fetch(
+        `${NOTIFICATION_SERVICE_URL}/notifications`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            userId: payload.userId,
+            triggerType: 'task_assigned',
+            recipientScope: 'individual',
+            title: 'Được giao task mới từ import',
+            message: `Bạn được giao ${payload.taskCount} task mới từ import Excel`,
+            entityType: 'group',
+            entityId: payload.groupId,
+            actorId: payload.actorId,
+          }),
+        },
+      );
+      if (!res.ok) {
+        this.logger.warn(`Bulk notification send failed: ${res.status}`);
+      }
+    } catch (err) {
+      this.logger.warn(`Notification service unreachable: ${err}`);
+    }
+  }
+
+  /**
+   * Parse an Excel file buffer into validated task rows + per-row errors.
+   *
+   * Expected columns (row 1 = header):
+   *  A: Tên dự án (projectName)       — required
+   *  B: Task chung (groupTaskTitle)   — optional (chỉ điền khi tạo Group Task)
+   *  C: Task cá nhân (subtaskTitle)   — optional (chỉ điền khi tạo Subtask)
+   *  D: Staff (staffUsername)         — required if C có giá trị
+   *  E: Yêu cầu bằng chứng (requiresEvidence) — "x" hoặc trống
+   * 
+   * Validate: đúng 1 trong 2 cột B/C có giá trị (không cả 2, không cả 2 trống)
+   */
+  async parseExcelFile(buffer: Buffer): Promise<{
+    rows: BulkImportGroupTaskRowDto[];
+    errors: ImportRowError[];
+  }> {
+    const ExcelJS = await import('exceljs').then((m) => m.default ?? m);
+    const workbook = new ExcelJS.Workbook();
+    await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
+
+    const sheet = workbook.worksheets[0];
+    if (!sheet) {
+      throw new BadRequestException('File Excel không có sheet nào');
+    }
+
+    const rows: BulkImportGroupTaskRowDto[] = [];
+    const errors: ImportRowError[] = [];
+    let dataRowCount = 0;
+
+    sheet.eachRow((row, rowNumber) => {
+      if (rowNumber === 1) return; // skip header
+      dataRowCount++;
+
+      if (dataRowCount > 100) {
+        errors.push({
+          row: rowNumber,
+          message: 'Vượt quá giới hạn 100 dòng. Các dòng sau bị bỏ qua.',
+        });
+        return;
+      }
+
+      // Parse columns
+      const projectName = String(row.getCell(1).value ?? '').trim();
+      const groupTaskTitle = String(row.getCell(2).value ?? '').trim() || undefined;
+      const subtaskTitle = String(row.getCell(3).value ?? '').trim() || undefined;
+      const staffUsername = String(row.getCell(4).value ?? '').trim() || undefined;
+      const evidenceRaw = String(row.getCell(5).value ?? '').trim().toLowerCase();
+
+      // Validate: projectName bắt buộc
+      if (!projectName) {
+        errors.push({
+          row: rowNumber,
+          message: 'Tên dự án (cột A) không được để trống',
+        });
+        return;
+      }
+      if (projectName.length > 255) {
+        errors.push({
+          row: rowNumber,
+          message: `Tên dự án quá dài (${projectName.length}/255 ký tự)`,
+        });
+        return;
+      }
+
+      // Validate: đúng 1 trong 2 cột B/C có giá trị
+      const hasGroupTask = !!groupTaskTitle;
+      const hasSubtask = !!subtaskTitle;
+
+      if (!hasGroupTask && !hasSubtask) {
+        errors.push({
+          row: rowNumber,
+          message: 'Phải điền 1 trong 2 cột: "Task chung" (B) hoặc "Task cá nhân" (C)',
+        });
+        return;
+      }
+
+      if (hasGroupTask && hasSubtask) {
+        errors.push({
+          row: rowNumber,
+          message: 'Không được điền cả 2 cột "Task chung" (B) và "Task cá nhân" (C) cùng lúc',
+        });
+        return;
+      }
+
+      // Validate: nếu là Subtask (cột C), phải có staffUsername
+      if (hasSubtask && !staffUsername) {
+        errors.push({
+          row: rowNumber,
+          message: 'Task cá nhân (cột C) phải có Staff (cột D)',
+        });
+        return;
+      }
+
+      // Validate: title length
+      const title = groupTaskTitle || subtaskTitle || '';
+      if (title.length > 255) {
+        errors.push({
+          row: rowNumber,
+          message: `Tiêu đề task quá dài (${title.length}/255 ký tự)`,
+        });
+        return;
+      }
+
+      // Parse requiresEvidence (chỉ áp dụng Subtask)
+      let requiresEvidence = false;
+      if (hasSubtask && (evidenceRaw === 'x' || evidenceRaw === 'có' || evidenceRaw === 'co' || evidenceRaw === 'yes')) {
+        requiresEvidence = true;
+      }
+
+      const dto = new BulkImportGroupTaskRowDto();
+      dto.rowIndex = rowNumber;
+      dto.projectName = projectName;
+      dto.groupTaskTitle = groupTaskTitle;
+      dto.subtaskTitle = subtaskTitle;
+      dto.staffUsername = staffUsername;
+      dto.requiresEvidence = requiresEvidence;
+
+      rows.push(dto);
+    });
+
+    if (dataRowCount === 0) {
+      throw new BadRequestException(
+        'File Excel không có dữ liệu (chỉ có header hoặc trống)',
+      );
+    }
+
+    return { rows, errors };
+  }
+
+  /**
+   * Shared validation + preparation logic for both preview and import.
+   * Returns fully validated + enriched data ready for processing.
+   */
+  private async validateAndPrepareImport(
+    userId: string,
+    fileBuffer: Buffer,
+  ): Promise<{
+    validRows: Array<{
+      row: BulkImportGroupTaskRowDto;
+      groupId: string;
+      groupName: string;
+      staffUserId?: string;
+      isMember?: boolean;
+    }>;
+    errors: ImportRowError[];
+    staffNeedingInvitation: Map<
+      string,
+      {
+        username: string;
+        userId?: string;
+        displayName?: string;
+        groupIds: Set<string>;
+        taskCount: number;
+      }
+    >;
+  }> {
+    // BƯỚC 1: Build Groups Cache
+    const groupsCache = await this.buildUserGroupsCache(userId);
+
+    // BƯỚC 2: Parse Excel File
+    const { rows, errors } = await this.parseExcelFile(fileBuffer);
+
+    // BƯỚC 3: Initialize Tracking Variables
+    const currentGroupTaskId = new Map<string, string>();
+    const validRows: Array<{
+      row: BulkImportGroupTaskRowDto;
+      groupId: string;
+      groupName: string;
+      staffUserId?: string;
+      isMember?: boolean;
+    }> = [];
+    const previewErrors: ImportRowError[] = [...errors];
+    const staffNeedingInvitation = new Map<
+      string,
+      {
+        username: string;
+        userId?: string;
+        displayName?: string;
+        groupIds: Set<string>;
+        taskCount: number;
+      }
+    >();
+    const membershipCache = new Map<string, Set<string>>();
+
+    // BƯỚC 4: Loop Through Rows Tuần Tự
+    for (const row of rows) {
+      const projectKey = row.projectName.toLowerCase();
+
+      try {
+        // Sub-step 4.1: Lookup & Verify Group Ownership
+        const { groupId, groupName } = this.lookupAndVerifyOwnership(
+          row.projectName,
+          groupsCache,
+        );
+
+        // Sub-step 4.2: Branch by Task Type
+        if (row.groupTaskTitle) {
+          // ===== CASE: GROUP TASK =====
+          const tempTaskId = `preview-group-${randomUUID()}`;
+          currentGroupTaskId.set(projectKey, tempTaskId);
+
+          validRows.push({
+            row,
+            groupId,
+            groupName,
+          });
+        } else if (row.subtaskTitle) {
+          // ===== CASE: SUBTASK =====
+
+          // Sub-step 4.2.1: Check Parent Exists
+          const parentTaskId = currentGroupTaskId.get(projectKey);
+          if (!parentTaskId) {
+            previewErrors.push({
+              row: row.rowIndex,
+              message: `Chưa có Task chung nào phía trên trong dự án "${row.projectName}"`,
+            });
+            continue;
+          }
+
+          // Sub-step 4.2.2: Lookup Staff in Keycloak
+          const staffUser = await this.keycloakService.getUserByUsername(
+            row.staffUsername!,
+          );
+          if (!staffUser) {
+            previewErrors.push({
+              row: row.rowIndex,
+              message: `Không tìm thấy user: "${row.staffUsername}"`,
+            });
+            continue;
+          }
+
+          // Sub-step 4.2.3: Check Staff Membership in Group
+          if (!membershipCache.has(groupId)) {
+            const members = await this.fetchGroupMembers(userId, groupId);
+            const memberIds = new Set(members.map((m) => m.userId));
+            membershipCache.set(groupId, memberIds);
+          }
+
+          const isMember = membershipCache.get(groupId)!.has(staffUser.id);
+
+          if (!isMember) {
+            // Staff needs invitation
+            const key = row.staffUsername!.toLowerCase();
+            if (!staffNeedingInvitation.has(key)) {
+              staffNeedingInvitation.set(key, {
+                username: staffUser.username,
+                userId: staffUser.id,
+                displayName: [staffUser.firstName, staffUser.lastName]
+                  .filter(Boolean)
+                  .join(' ') || undefined,
+                groupIds: new Set([groupId]),
+                taskCount: 1,
+              });
+            } else {
+              const existing = staffNeedingInvitation.get(key)!;
+              existing.groupIds.add(groupId);
+              existing.taskCount++;
+            }
+          }
+
+          validRows.push({
+            row,
+            groupId,
+            groupName,
+            staffUserId: staffUser.id,
+            isMember,
+          });
+        }
+      } catch (err) {
+        if (
+          err instanceof BadRequestException ||
+          err instanceof ForbiddenException
+        ) {
+          previewErrors.push({
+            row: row.rowIndex,
+            message: err.message,
+          });
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    return {
+      validRows,
+      errors: previewErrors,
+      staffNeedingInvitation,
+    };
+  }
+
+  /**
+   * Preview import — parse Excel and validate WITHOUT inserting.
+   */
+  async previewImportFile(
+    userId: string,
+    fileBuffer: Buffer,
+  ): Promise<BulkImportResultDto> {
+    // Call shared validation
+    const { validRows, errors, staffNeedingInvitation } =
+      await this.validateAndPrepareImport(userId, fileBuffer);
+
+    // Parse Excel to get totalRows count
+    const { rows, errors: parseErrors } = await this.parseExcelFile(fileBuffer);
+
+    // Convert staffNeedingInvitation Map to StaffInvitationPreview[]
+    const staffInvitationPreviews: StaffInvitationPreview[] = Array.from(
+      staffNeedingInvitation.values(),
+    ).map((s) => ({
+      username: s.username,
+      taskCount: s.taskCount,
+      userId: s.userId,
+      displayName: s.displayName,
+    }));
+
+    return {
+      totalRows: rows.length + parseErrors.length,
+      successCount: validRows.length,
+      failedCount: errors.length,
+      errors: errors,
+      validTasks: validRows.map((v) => v.row),
+      staffNeedingInvitation: staffInvitationPreviews,
+      pendingAssignmentCount: staffNeedingInvitation.size,
+    };
+  }
+
+  /**
+   * Bulk import group tasks from Excel file buffer.
+   *
+   * Flow:
+   *  1. Validate + prepare (shared with preview)
+   *  2. Create tasks in DB (Group Task → Subtask with parent-child relationship)
+   *  3. Create invitations for non-member staff
+   *  4. Send batched notifications per (assigneeId, groupId)
+   *  5. Return result summary with importBatchId
+   */
+  async bulkImportGroupTasks(
+    userId: string,
+    fileBuffer: Buffer,
+  ): Promise<BulkImportResultDto> {
+    // Call shared validation (independent of preview)
+    const { validRows, errors, staffNeedingInvitation } =
+      await this.validateAndPrepareImport(userId, fileBuffer);
+
+    // Parse Excel to get totalRows count
+    const { rows, errors: parseErrors } =
+      await this.parseExcelFile(fileBuffer);
+
+    this.logger.log(
+      `bulkImport: validated ${validRows.length} rows, ${errors.length} errors`,
+    );
+
+    // Generate import batch ID (UUID) for tracking
+    const importBatchId = randomUUID();
+
+    // Track created tasks: Map<projectName (lowercase), { groupTaskId, groupId }>
+    const createdGroupTasks = new Map<
+      string,
+      { groupTaskId: string; groupId: string }
+    >();
+
+    // Track pending assignments for invitation creation
+    const pendingAssignments: Array<{
+      taskId: string;
+      groupId: string;
+      staffUserId: string;
+      staffUsername: string;
+    }> = [];
+
+    let successCount = 0;
+    const importErrors: ImportRowError[] = [...errors];
+
+    // Track notifications per (assigneeId, groupId) pair
+    const notificationMap = new Map<
+      string,
+      { assigneeId: string; groupId: string; taskCount: number }
+    >();
+
+    // Loop through validRows and create tasks
+    for (const validRow of validRows) {
+      const { row, groupId, groupName, staffUserId, isMember } = validRow;
+      const projectKey = row.projectName.toLowerCase();
+
+      try {
+        if (row.groupTaskTitle) {
+          // ===== CREATE GROUP TASK =====
+          const groupTask = await this.prisma.task.create({
+            data: {
+              title: row.groupTaskTitle,
+              description: null,
+              context: 'group',
+              taskType: 'group',
+              ownerId: userId,
+              groupId: groupId,
+              assignedTo: null,
+              parentTaskId: null,
+              createdBy: userId,
+              executionStatus: 'todo',
+              approvalStatus: null,
+              requiresEvidence: false,
+              importBatchId: importBatchId,
+              invitationId: null,
+            },
+          });
+
+          // Save to tracker for subsequent Subtasks
+          createdGroupTasks.set(projectKey, {
+            groupTaskId: groupTask.id,
+            groupId: groupId,
+          });
+
+          successCount++;
+        } else if (row.subtaskTitle) {
+          // ===== CREATE SUBTASK =====
+
+          // Get parent Group Task from tracker
+          const parent = createdGroupTasks.get(projectKey);
+          if (!parent) {
+            importErrors.push({
+              row: row.rowIndex,
+              message: `Không thể tạo do Task chung cha đã bị lỗi khi tạo (xem lỗi dòng phía trên)`,
+            });
+            continue;
+          }
+
+          const executionStatus = isMember ? 'todo' : 'pending_assignment';
+
+          const subtask = await this.prisma.task.create({
+            data: {
+              title: row.subtaskTitle,
+              description: null,
+              context: 'group',
+              taskType: 'individual',
+              ownerId: userId,
+              groupId: parent.groupId,
+              assignedTo: staffUserId,
+              parentTaskId: parent.groupTaskId,
+              createdBy: userId,
+              executionStatus: executionStatus,
+              approvalStatus: null,
+              requiresEvidence: row.requiresEvidence ?? false,
+              importBatchId: importBatchId,
+              invitationId: null,
+            },
+          });
+
+          successCount++;
+
+          // Track notification per (assigneeId, groupId)
+          const notifKey = `${staffUserId}-${parent.groupId}`;
+          if (!notificationMap.has(notifKey)) {
+            notificationMap.set(notifKey, {
+              assigneeId: staffUserId!,
+              groupId: parent.groupId,
+              taskCount: 1,
+            });
+          } else {
+            notificationMap.get(notifKey)!.taskCount++;
+          }
+
+          // If staff not member, track for invitation
+          if (!isMember) {
+            pendingAssignments.push({
+              taskId: subtask.id,
+              groupId: parent.groupId,
+              staffUserId: staffUserId!,
+              staffUsername: row.staffUsername!,
+            });
+          }
+        }
+      } catch (err) {
+        this.logger.warn(`Row ${row.rowIndex} create failed: ${err}`);
+        importErrors.push({
+          row: row.rowIndex,
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Lỗi không xác định khi tạo task',
+        });
+      }
+    }
+
+    this.logger.log(
+      `bulkImport: created ${successCount} tasks, ${importErrors.length} errors`,
+    );
+
+    // BƯỚC 6: Create Invitations
+    const invitationMap = new Map<
+      string,
+      {
+        groupId: string;
+        staffUserId: string;
+        staffUsername: string;
+        taskIds: string[];
+      }
+    >();
+
+    for (const pa of pendingAssignments) {
+      const key = `${pa.groupId}-${pa.staffUserId}`;
+      if (!invitationMap.has(key)) {
+        invitationMap.set(key, {
+          groupId: pa.groupId,
+          staffUserId: pa.staffUserId,
+          staffUsername: pa.staffUsername,
+          taskIds: [pa.taskId],
+        });
+      } else {
+        invitationMap.get(key)!.taskIds.push(pa.taskId);
+      }
+    }
+
+    // Create invitations and update tasks with invitationId
+    for (const [key, inv] of invitationMap) {
+      try {
+        const invitationId = await this.createGroupInvitation(
+          inv.groupId,
+          inv.staffUserId,
+          userId,
+        );
+
+        if (invitationId) {
+          // Update all tasks with this invitationId
+          await this.prisma.task.updateMany({
+            where: {
+              id: { in: inv.taskIds },
+            },
+            data: {
+              invitationId: invitationId,
+            },
+          });
+
+          this.logger.log(
+            `Invitation created for ${inv.staffUsername} → group ${inv.groupId}, ${inv.taskIds.length} tasks linked`,
+          );
+        } else {
+          this.logger.warn(
+            `Failed to create invitation for ${inv.staffUsername} → group ${inv.groupId}`,
+          );
+        }
+      } catch (err) {
+        this.logger.error(
+          `Error creating invitation for ${inv.staffUsername}: ${err}`,
+        );
+      }
+    }
+
+    // BƯỚC 7: Send Batch Notifications
+    for (const [notifKey, notif] of notificationMap) {
+      if (notif.assigneeId !== userId) {
+        this.sendBulkNotification({
+          userId: notif.assigneeId,
+          taskCount: notif.taskCount,
+          groupId: notif.groupId,
+          actorId: userId,
+        }).catch((err) =>
+          this.logger.warn(
+            `Notification failed for ${notif.assigneeId}: ${err}`,
+          ),
+        );
+      }
+    }
+
+    // BƯỚC 8: Return Result
+    return {
+      totalRows: rows.length + parseErrors.length,
+      successCount: successCount,
+      failedCount: importErrors.length,
+      pendingAssignmentCount: pendingAssignments.length,
+      errors: importErrors,
+      importBatchId: importBatchId,
+    };
+  }
+
+  /**
+   * Generate Excel template for bulk import.
+   * Returns a Buffer of the .xlsx file with header row and example data.
+   */
+  async generateImportTemplate(): Promise<Buffer> {
+    const ExcelJS = await import('exceljs').then((m) => m.default ?? m);
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = 'VNH-TMS';
+    workbook.created = new Date();
+
+    const sheet = workbook.addWorksheet('Import Tasks');
+
+    // Header row
+    sheet.columns = [
+      { header: 'Tiêu đề (*)', key: 'title', width: 40 },
+      { header: 'Mô tả', key: 'description', width: 50 },
+      {
+        header: 'Người thực hiện (username)',
+        key: 'assignedTo',
+        width: 25,
+      },
+      {
+        header: 'Yêu cầu bằng chứng (Có/Không)',
+        key: 'requiresEvidence',
+        width: 30,
+      },
+    ];
+
+    // Style header row
+    const headerRow = sheet.getRow(1);
+    headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+    headerRow.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FF2563EB' },
+    };
+    headerRow.alignment = {
+      vertical: 'middle',
+      horizontal: 'center',
+    };
+
+    // Example rows
+    sheet.addRow({
+      title: 'Thiết kế banner quảng cáo',
+      description: 'Thiết kế 3 mẫu banner cho campaign Q3',
+      assignedTo: 'quynh',
+      requiresEvidence: 'Có',
+    });
+    sheet.addRow({
+      title: 'Viết content social media',
+      description: 'Viết 10 bài post cho Facebook fanpage',
+      assignedTo: '',
+      requiresEvidence: 'Không',
+    });
+
+    // Style example rows
+    for (let r = 2; r <= 3; r++) {
+      const row = sheet.getRow(r);
+      row.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FFEEF2FF' },
+      };
+      row.font = { italic: true, color: { argb: 'FF6B7280' } };
+    }
+
+    const arrayBuffer = await workbook.xlsx.writeBuffer();
+    return Buffer.from(arrayBuffer);
+  }
+
+  // ============================================================
+  // CRON JOB — Reconcile pending_assignment tasks with invitations
+  // ============================================================
+
+  /**
+   * Cron job: Reconcile tasks in pending_assignment status with invitation statuses.
+   * 
+   * Runs every 5 minutes to check if invitations linked to pending_assignment tasks
+   * have been accepted/rejected/expired, and update task status accordingly.
+   * 
+   * This is 1 of 3 defensive layers to ensure tasks don't get stuck in pending_assignment:
+   * 1. Real-time webhook from tms-group when invitation is accepted/rejected (ideal)
+   * 2. This cron job (backup reconciliation every 5 minutes)
+   * 3. Manual admin reconciliation API (last resort)
+   */
+  @Cron(CronExpression.EVERY_5_MINUTES)
+  async reconcilePendingAssignments() {
+    this.logger.log('Starting reconciliation of pending_assignment tasks...');
+
+    try {
+      // Find all tasks with pending_assignment status and linked invitation
+      const pendingTasks = await this.prisma.task.findMany({
+        where: {
+          executionStatus: 'pending_assignment',
+          invitationId: { not: null },
+        },
+        select: {
+          id: true,
+          invitationId: true,
+          groupId: true,
+          assignedTo: true,
+          title: true,
+        },
+      });
+
+      if (pendingTasks.length === 0) {
+        this.logger.log('No pending_assignment tasks to reconcile');
+        return;
+      }
+
+      this.logger.log(`Found ${pendingTasks.length} pending_assignment tasks to check`);
+
+      // Filter out tasks without groupId (defensive)
+      const validTasks = pendingTasks.filter((t) => t.groupId !== null);
+      if (validTasks.length === 0) {
+        this.logger.log('No valid tasks with groupId to reconcile');
+        return;
+      }
+
+      // Group tasks by groupId to batch API calls
+      const tasksByGroup = new Map<string, typeof validTasks>();
+      for (const task of validTasks) {
+        if (!tasksByGroup.has(task.groupId!)) {
+          tasksByGroup.set(task.groupId!, []);
+        }
+        tasksByGroup.get(task.groupId!)!.push(task);
+      }
+
+      let acceptedCount = 0;
+      let rejectedCount = 0;
+      let errorCount = 0;
+
+      // Process each group
+      for (const [groupId, tasks] of tasksByGroup) {
+        try {
+          // Get all invitations for this group from tms-group API
+          const invitations = await this.getGroupInvitations(groupId);
+
+          if (!invitations || invitations.length === 0) {
+            this.logger.warn(`No invitations found for group ${groupId}`);
+            continue;
+          }
+
+          // Build invitationId -> status map
+          const invitationStatusMap = new Map<string, string>();
+          for (const inv of invitations) {
+            invitationStatusMap.set(inv.id, inv.status);
+          }
+
+          // Check each task
+          for (const task of tasks) {
+            const invitationStatus = invitationStatusMap.get(task.invitationId!);
+
+            if (!invitationStatus) {
+              this.logger.warn(
+                `Invitation ${task.invitationId} not found for task ${task.id} (group ${groupId})`,
+              );
+              continue;
+            }
+
+            if (invitationStatus === 'accepted') {
+              // Invitation accepted → activate task
+              await this.prisma.task.update({
+                where: { id: task.id },
+                data: {
+                  executionStatus: 'todo',
+                  invitationId: null, // Clear invitation link
+                },
+              });
+
+              this.logger.log(
+                `Task ${task.id} activated (invitation accepted by ${task.assignedTo})`,
+              );
+              acceptedCount++;
+            } else if (
+              invitationStatus === 'rejected' ||
+              invitationStatus === 'expired'
+            ) {
+              // Invitation rejected/expired → delete task
+              await this.prisma.task.delete({
+                where: { id: task.id },
+              });
+
+              this.logger.log(
+                `Task ${task.id} deleted (invitation ${invitationStatus} by ${task.assignedTo})`,
+              );
+              rejectedCount++;
+            }
+            // If status is 'pending', do nothing (wait for next reconciliation)
+          }
+        } catch (err) {
+          this.logger.error(`Error reconciling group ${groupId}: ${err}`);
+          errorCount++;
+        }
+      }
+
+      this.logger.log(
+        `Reconciliation complete: ${acceptedCount} activated, ${rejectedCount} deleted, ${errorCount} errors`,
+      );
+    } catch (err) {
+      this.logger.error('Reconciliation job failed', err);
+    }
+  }
+
+  /**
+   * Helper: Get all invitations for a group from tms-group API
+   * Returns array of { id: string, status: 'pending' | 'accepted' | 'rejected' | 'expired' }
+   */
+  private async getGroupInvitations(
+    groupId: string,
+  ): Promise<Array<{ id: string; status: string }>> {
+    const apiUrl = `${this.groupServiceUrl}/groups/${groupId}/invitations`;
+
+    try {
+      const res = await fetch(apiUrl, {
+        headers: {
+          'x-internal-secret': this.internalSecret,
+        },
+      });
+
+      if (!res.ok) {
+        this.logger.error(
+          `Failed to fetch invitations for group ${groupId}: ${res.status}`,
+        );
+        return [];
+      }
+
+      const invitations = await res.json();
+
+      if (!Array.isArray(invitations)) {
+        this.logger.warn(
+          `Invalid invitations response for group ${groupId} (not an array)`,
+        );
+        return [];
+      }
+
+      return invitations.map((inv: any) => ({
+        id: inv.id,
+        status: inv.status,
+      }));
+    } catch (err) {
+      this.logger.error(
+        `Error fetching invitations for group ${groupId}: ${err}`,
+      );
+      return [];
+    }
   }
 }

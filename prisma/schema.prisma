@@ -59,6 +59,12 @@ model Task {
   requiresEvidence Boolean @default(false) @map("requires_evidence")
   evidenceUrl      String? @map("evidence_url") @db.Text
 
+  // Bulk Import Tracking
+  /// Links tasks created in the same Excel import batch (UUID v4)
+  importBatchId String? @map("import_batch_id") @db.VarChar(50)
+  /// Logical FK → tms-group GroupInvitation.id — set when task is pending_assignment
+  invitationId  String? @map("invitation_id") @db.Uuid
+
   // Display Order (for subtasks under group task)
   orderIndex Int? @map("order_index")
 
@@ -99,6 +105,8 @@ model Task {
   @@index([groupId, taskType], map: "idx_tasks_group_type")
   @@index([parentTaskId, taskType], map: "idx_tasks_parent_type")
   @@index([deletedAt], map: "idx_tasks_deleted_at")
+  @@index([importBatchId], map: "idx_tasks_import_batch_id")
+  @@index([invitationId], map: "idx_tasks_invitation_id")
   @@map("tasks")
 }
 

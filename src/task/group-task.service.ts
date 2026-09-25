@@ -334,10 +334,6 @@ export class GroupTaskService {
   private async buildUserGroupsCache(
     userId: string,
   ): Promise<Map<string, { groupId: string; role: string; groupName: string }>> {
-    const members = await this.fetchGroupMembers(userId, ''); // Reuse existing helper, pass empty groupId to get all groups
-
-    // Actually, fetchGroupMembers expects a specific groupId — we need to call GET /groups instead
-    // Let's create a new method to fetch all groups for user
     const url = `${GROUP_SERVICE_URL}/groups`;
     try {
       const res = await fetch(url, {

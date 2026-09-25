@@ -1140,7 +1140,7 @@ export class GroupTaskService {
     // Example rows — demonstrate both Group Task and Individual Task usage
     // Row 2: Group Task (shared task — cột B filled, cột C empty)
     sheet.addRow({
-      projectName: 'Dự án Marketing Q3',
+      projectName: '[Tên dự án của bạn]',
       groupTaskTitle: 'Thiết kế giao diện',
       subtaskTitle: '',
       staffUsername: '',
@@ -1148,18 +1148,18 @@ export class GroupTaskService {
     });
     // Row 3: Individual Task under most recent Group Task (cột B empty, cột C filled)
     sheet.addRow({
-      projectName: 'Dự án Marketing Q3',
+      projectName: '[Tên dự án của bạn]',
       groupTaskTitle: '',
       subtaskTitle: 'Thiết kế banner homepage',
-      staffUsername: 'quynh',
+      staffUsername: '[username staff]',
       requiresEvidence: 'x',
     });
     // Row 4: Another Individual Task
     sheet.addRow({
-      projectName: 'Dự án Marketing Q3',
+      projectName: '[Tên dự án của bạn]',
       groupTaskTitle: '',
       subtaskTitle: 'Viết content social media',
-      staffUsername: 'vinhuser',
+      staffUsername: '[username staff]',
       requiresEvidence: '',
     });
 

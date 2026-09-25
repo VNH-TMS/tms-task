@@ -356,18 +356,25 @@ export class GroupTaskService {
         throw new BadRequestException('Dữ liệu nhóm không hợp lệ');
       }
 
+      // DEBUG: Log raw groups response
+      this.logger.debug(`[DEBUG] buildUserGroupsCache: userId=${userId}, groups count=${groups.length}`);
+      this.logger.debug(`[DEBUG] Groups list: ${JSON.stringify(groups.map(g => ({ id: g.id, name: g.name, myRole: g.myRole })))}`);
+
       // Build map: projectName (lowercase) -> { groupId, role, groupName }
       const cache = new Map<string, { groupId: string; role: string; groupName: string }>();
       for (const group of groups) {
         if (group.name) {
-          cache.set(group.name.toLowerCase(), {
+          const lowercaseName = group.name.toLowerCase();
+          cache.set(lowercaseName, {
             groupId: group.id,
             role: group.myRole || 'staff', // myRole is returned by findAllGroups
             groupName: group.name,
           });
+          this.logger.debug(`[DEBUG] Cache entry: "${lowercaseName}" -> groupId=${group.id}, role=${group.myRole || 'staff'}`);
         }
       }
 
+      this.logger.debug(`[DEBUG] Cache size: ${cache.size}`);
       return cache;
     } catch (err) {
       if (err instanceof BadRequestException) throw err;
@@ -387,15 +394,24 @@ export class GroupTaskService {
     cache: Map<string, { groupId: string; role: string; groupName: string }>,
   ): { groupId: string; groupName: string } {
     const key = projectName.toLowerCase();
+    
+    // DEBUG: Log lookup attempt
+    this.logger.debug(`[DEBUG] lookupAndVerifyOwnership: projectName="${projectName}", key="${key}"`);
+    this.logger.debug(`[DEBUG] Cache keys available: ${JSON.stringify(Array.from(cache.keys()))}`);
+    
     const groupInfo = cache.get(key);
 
     if (!groupInfo) {
+      this.logger.warn(`[DEBUG] Lookup failed: key "${key}" not found in cache`);
       throw new BadRequestException(
         `Không tìm thấy dự án hoặc bạn không có quyền truy cập: "${projectName}"`,
       );
     }
 
+    this.logger.debug(`[DEBUG] Found groupInfo: groupId=${groupInfo.groupId}, role=${groupInfo.role}, groupName=${groupInfo.groupName}`);
+
     if (groupInfo.role !== 'owner') {
+      this.logger.warn(`[DEBUG] Role check failed: expected "owner", got "${groupInfo.role}"`);
       throw new ForbiddenException(
         `Bạn không phải leader của dự án: "${projectName}"`,
       );

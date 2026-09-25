@@ -1103,20 +1103,13 @@ export class GroupTaskService {
 
     const sheet = workbook.addWorksheet('Import Tasks');
 
-    // Header row
+    // Header row — 5 columns matching parseExcelFile()
     sheet.columns = [
-      { header: 'Tiêu đề (*)', key: 'title', width: 40 },
-      { header: 'Mô tả', key: 'description', width: 50 },
-      {
-        header: 'Người thực hiện (username)',
-        key: 'assignedTo',
-        width: 25,
-      },
-      {
-        header: 'Yêu cầu bằng chứng (Có/Không)',
-        key: 'requiresEvidence',
-        width: 30,
-      },
+      { header: 'Tên dự án (*)', key: 'projectName', width: 30 },
+      { header: 'Task chung', key: 'groupTaskTitle', width: 35 },
+      { header: 'Task cá nhân', key: 'subtaskTitle', width: 35 },
+      { header: 'Staff (username)', key: 'staffUsername', width: 22 },
+      { header: 'Yêu cầu bằng chứng', key: 'requiresEvidence', width: 22 },
     ];
 
     // Style header row
@@ -1132,22 +1125,34 @@ export class GroupTaskService {
       horizontal: 'center',
     };
 
-    // Example rows
+    // Example rows — demonstrate both Group Task and Individual Task usage
+    // Row 2: Group Task (shared task — cột B filled, cột C empty)
     sheet.addRow({
-      title: 'Thiết kế banner quảng cáo',
-      description: 'Thiết kế 3 mẫu banner cho campaign Q3',
-      assignedTo: 'quynh',
-      requiresEvidence: 'Có',
+      projectName: 'Dự án Marketing Q3',
+      groupTaskTitle: 'Thiết kế giao diện',
+      subtaskTitle: '',
+      staffUsername: '',
+      requiresEvidence: '',
     });
+    // Row 3: Individual Task under most recent Group Task (cột B empty, cột C filled)
     sheet.addRow({
-      title: 'Viết content social media',
-      description: 'Viết 10 bài post cho Facebook fanpage',
-      assignedTo: '',
-      requiresEvidence: 'Không',
+      projectName: 'Dự án Marketing Q3',
+      groupTaskTitle: '',
+      subtaskTitle: 'Thiết kế banner homepage',
+      staffUsername: 'quynh',
+      requiresEvidence: 'x',
+    });
+    // Row 4: Another Individual Task
+    sheet.addRow({
+      projectName: 'Dự án Marketing Q3',
+      groupTaskTitle: '',
+      subtaskTitle: 'Viết content social media',
+      staffUsername: 'vinhuser',
+      requiresEvidence: '',
     });
 
-    // Style example rows
-    for (let r = 2; r <= 3; r++) {
+    // Style example rows (rows 2-4)
+    for (let r = 2; r <= 4; r++) {
       const row = sheet.getRow(r);
       row.fill = {
         type: 'pattern',
@@ -1156,6 +1161,12 @@ export class GroupTaskService {
       };
       row.font = { italic: true, color: { argb: 'FF6B7280' } };
     }
+
+    // Add instruction note below example data
+    const noteRow = sheet.addRow({
+      projectName: '⬆ Xóa các dòng ví dụ trên trước khi nhập dữ liệu thật',
+    });
+    noteRow.font = { bold: true, color: { argb: 'FFDC2626' } };
 
     const arrayBuffer = await workbook.xlsx.writeBuffer();
     return Buffer.from(arrayBuffer);

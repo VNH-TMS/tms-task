@@ -19,11 +19,11 @@ import {
  * Dùng cho preview + import thật.
  * 
  * Excel structure (5 columns):
- * A. Tên dự án (bắt buộc) — lookup group động
- * B. Task chung (optional) — tiêu đề Group Task, chỉ điền khi tạo Group Task mới
- * C. Task cá nhân (optional) — tiêu đề Subtask, chỉ điền khi tạo Subtask
+ * A. Tên dự án (bắt buộc) — lookup project trong DB (taskType='group', parentTaskId=null)
+ * B. Task chung (optional) — tiêu đề Task chung (Subtask), chỉ điền khi tạo Task chung mới
+ * C. Task cá nhân (optional) — tiêu đề Task cá nhân (Individual), chỉ điền khi tạo Task cá nhân
  * D. Staff (bắt buộc nếu cột C có giá trị) — username
- * E. Yêu cầu bằng chứng (optional) — "x" hoặc trống, chỉ áp dụng Subtask
+ * E. Yêu cầu bằng chứng (optional) — "x" hoặc trống, chỉ áp dụng Task cá nhân
  * 
  * Validate: đúng 1 trong 2 cột B/C có giá trị (không cả 2, không cả 2 trống)
  */
@@ -47,7 +47,7 @@ export class BulkImportGroupTaskRowDto {
   projectName!: string;
 
   @ApiPropertyOptional({
-    description: 'Tiêu đề Task chung (cột B) — có giá trị = dòng này là Group Task',
+    description: 'Tiêu đề Task chung (cột B) — có giá trị = dòng này tạo Task chung (Subtask)',
     example: 'Thiết kế giao diện',
     minLength: 1,
     maxLength: 255,
@@ -56,10 +56,10 @@ export class BulkImportGroupTaskRowDto {
   @IsString()
   @MinLength(1)
   @MaxLength(255)
-  groupTaskTitle?: string;
+  taskChungTitle?: string;
 
   @ApiPropertyOptional({
-    description: 'Tiêu đề Task cá nhân (cột C) — có giá trị = dòng này là Subtask',
+    description: 'Tiêu đề Task cá nhân (cột C) — có giá trị = dòng này tạo Task cá nhân (Individual)',
     example: 'Vẽ wireframe trang chủ',
     minLength: 1,
     maxLength: 255,
@@ -68,7 +68,7 @@ export class BulkImportGroupTaskRowDto {
   @IsString()
   @MinLength(1)
   @MaxLength(255)
-  subtaskTitle?: string;
+  taskCaNhanTitle?: string;
 
   @ApiPropertyOptional({
     description:

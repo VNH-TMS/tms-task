@@ -326,15 +326,21 @@ export class GroupTaskService {
   // ============================================================
 
   /**
-   * Build a map of projectName -> { groupId, role } for the current user.
-   * Call GET /groups once and cache for the entire import process.
+   * Build a map of projectName -> project info for user-owned groups.
+   * Step 1: Call GET /groups to get groups where user is owner
+   * Step 2: Query DB to get all projects (taskType='group', parentTaskId=null) in those groups
    * 
-   * Returns Map<projectName (lowercase), { groupId, role, groupName }>
+   * Returns Map<projectName (lowercase, trimmed), project info>
+   * Handles duplicate project names with "GroupName::ProjectName" syntax
    */
-  private async buildUserGroupsCache(
+  private async buildUserProjectsCache(
     userId: string,
-  ): Promise<Map<string, { groupId: string; role: string; groupName: string }>> {
+  ): Promise<Map<string, { projectId: string; projectTitle: string; groupId: string; groupName: string; isAmbiguous?: boolean; conflictGroups?: string[] }>> {
+    // Step 1: Get groups where user is owner
     const url = `${GROUP_SERVICE_URL}/groups`;
+    let ownedGroupIds: string[] = [];
+    const groupIdToName = new Map<string, string>();
+
     try {
       const res = await fetch(url, {
         headers: {
@@ -345,7 +351,7 @@ export class GroupTaskService {
 
       if (!res.ok) {
         const body = await res.text();
-        this.logger.warn(`buildUserGroupsCache failed: ${res.status} — ${body}`);
+        this.logger.warn(`buildUserProjectsCache: GET /groups failed ${res.status} — ${body}`);
         throw new BadRequestException(
           `Không thể lấy danh sách nhóm của bạn (status ${res.status})`,
         );
@@ -356,26 +362,17 @@ export class GroupTaskService {
         throw new BadRequestException('Dữ liệu nhóm không hợp lệ');
       }
 
-      // DEBUG: Log raw groups response
-      this.logger.debug(`[DEBUG] buildUserGroupsCache: userId=${userId}, groups count=${groups.length}`);
-      this.logger.debug(`[DEBUG] Groups list: ${JSON.stringify(groups.map(g => ({ id: g.id, name: g.name, myRole: g.myRole })))}`);
+      // Filter groups where user is owner
+      const ownerGroups = groups.filter(g => g.myRole === 'owner');
+      ownedGroupIds = ownerGroups.map(g => g.id);
+      ownerGroups.forEach(g => groupIdToName.set(g.id, g.name));
 
-      // Build map: projectName (lowercase) -> { groupId, role, groupName }
-      const cache = new Map<string, { groupId: string; role: string; groupName: string }>();
-      for (const group of groups) {
-        if (group.name) {
-          const lowercaseName = group.name.toLowerCase();
-          cache.set(lowercaseName, {
-            groupId: group.id,
-            role: group.myRole || 'staff', // myRole is returned by findAllGroups
-            groupName: group.name,
-          });
-          this.logger.debug(`[DEBUG] Cache entry: "${lowercaseName}" -> groupId=${group.id}, role=${group.myRole || 'staff'}`);
-        }
+      this.logger.debug(`[DEBUG] User ${userId} owns ${ownedGroupIds.length} groups`);
+
+      if (ownedGroupIds.length === 0) {
+        this.logger.warn(`[DEBUG] User ${userId} does not own any groups`);
+        return new Map();
       }
-
-      this.logger.debug(`[DEBUG] Cache size: ${cache.size}`);
-      return cache;
     } catch (err) {
       if (err instanceof BadRequestException) throw err;
       this.logger.error(`tms-group unreachable: ${err}`);
@@ -383,43 +380,112 @@ export class GroupTaskService {
         'Không thể kết nối tới dịch vụ nhóm (tms-group). Vui lòng thử lại.',
       );
     }
+
+    // Step 2: Query DB for projects in owned groups
+    const projects = await this.prisma.task.findMany({
+      where: {
+        taskType: 'group',
+        parentTaskId: null,
+        groupId: { in: ownedGroupIds },
+        deletedAt: null,
+      },
+      select: {
+        id: true,
+        title: true,
+        groupId: true,
+      },
+    });
+
+    this.logger.debug(`[DEBUG] Found ${projects.length} projects in owned groups`);
+
+    // Build cache and detect duplicates
+    const cache = new Map();
+    const titleCounter = new Map<string, Array<{ projectId: string; projectTitle: string; groupId: string; groupName: string }>>();
+
+    // First pass: count occurrences
+    for (const project of projects) {
+      const normalizedTitle = project.title.toLowerCase().trim();
+      const groupName = groupIdToName.get(project.groupId) || project.groupId;
+
+      if (!titleCounter.has(normalizedTitle)) {
+        titleCounter.set(normalizedTitle, []);
+      }
+      titleCounter.get(normalizedTitle)!.push({
+        projectId: project.id,
+        projectTitle: project.title,
+        groupId: project.groupId,
+        groupName,
+      });
+    }
+
+    // Second pass: build cache
+    for (const [normalizedTitle, entries] of titleCounter.entries()) {
+      if (entries.length === 1) {
+        cache.set(normalizedTitle, entries[0]);
+      } else {
+        const conflictGroups = entries.map(e => e.groupName);
+        this.logger.warn(`[DEBUG] Ambiguous: "${normalizedTitle}" in ${conflictGroups.join(', ')}`);
+        
+        cache.set(normalizedTitle, {
+          projectId: '',
+          projectTitle: normalizedTitle,
+          groupId: '',
+          groupName: '',
+          isAmbiguous: true,
+          conflictGroups,
+        });
+
+        // Add qualified entries
+        for (const entry of entries) {
+          const qualifiedKey = `${entry.groupName.toLowerCase().trim()}::${normalizedTitle}`;
+          cache.set(qualifiedKey, entry);
+        }
+      }
+    }
+
+    return cache;
   }
 
   /**
-   * Lookup group info from cache and verify ownership.
-   * Returns { groupId, groupName } or throws error.
+   * Lookup project from cache and verify ownership.
+   * Returns { projectId, projectTitle, groupId, groupName } or throws error.
+   * 
+   * Supports "GroupName::ProjectName" syntax to resolve ambiguous names.
    */
-  private lookupAndVerifyOwnership(
-    projectName: string,
-    cache: Map<string, { groupId: string; role: string; groupName: string }>,
-  ): { groupId: string; groupName: string } {
-    const key = projectName.toLowerCase();
+  private lookupAndVerifyProjectOwnership(
+    projectNameInput: string,
+    cache: Map<string, { projectId: string; projectTitle: string; groupId: string; groupName: string; isAmbiguous?: boolean; conflictGroups?: string[] }>,
+  ): { projectId: string; projectTitle: string; groupId: string; groupName: string } {
+    const normalizedInput = projectNameInput.toLowerCase().trim();
     
-    // DEBUG: Log lookup attempt
-    this.logger.debug(`[DEBUG] lookupAndVerifyOwnership: projectName="${projectName}", key="${key}"`);
-    this.logger.debug(`[DEBUG] Cache keys available: ${JSON.stringify(Array.from(cache.keys()))}`);
+    this.logger.debug(`[DEBUG] lookupAndVerifyProjectOwnership: input="${projectNameInput}"`);
     
-    const groupInfo = cache.get(key);
+    const projectInfo = cache.get(normalizedInput);
 
-    if (!groupInfo) {
-      this.logger.warn(`[DEBUG] Lookup failed: key "${key}" not found in cache`);
+    if (!projectInfo) {
+      this.logger.warn(`[DEBUG] Lookup failed: "${normalizedInput}" not found`);
       throw new BadRequestException(
-        `Không tìm thấy dự án hoặc bạn không có quyền truy cập: "${projectName}"`,
+        `Không tìm thấy dự án hoặc bạn không có quyền truy cập: "${projectNameInput}"`,
       );
     }
 
-    this.logger.debug(`[DEBUG] Found groupInfo: groupId=${groupInfo.groupId}, role=${groupInfo.role}, groupName=${groupInfo.groupName}`);
-
-    if (groupInfo.role !== 'owner') {
-      this.logger.warn(`[DEBUG] Role check failed: expected "owner", got "${groupInfo.role}"`);
-      throw new ForbiddenException(
-        `Bạn không phải leader của dự án: "${projectName}"`,
+    // Check if ambiguous
+    if (projectInfo.isAmbiguous) {
+      const groupsList = projectInfo.conflictGroups?.join('", "') || '';
+      this.logger.warn(`[DEBUG] Ambiguous: "${projectNameInput}" exists in multiple groups`);
+      throw new BadRequestException(
+        `Dự án "${projectNameInput}" tồn tại trong nhiều nhóm: "${groupsList}". ` +
+        `Vui lòng chỉ định rõ theo cú pháp "TênNhóm::TênDựÁn" (ví dụ: "Marketing::Website Q3").`,
       );
     }
+
+    this.logger.debug(`[DEBUG] Found project: projectId=${projectInfo.projectId}, groupName=${projectInfo.groupName}`);
 
     return {
-      groupId: groupInfo.groupId,
-      groupName: groupInfo.groupName,
+      projectId: projectInfo.projectId,
+      projectTitle: projectInfo.projectTitle,
+      groupId: projectInfo.groupId,
+      groupName: projectInfo.groupName,
     };
   }
 
@@ -535,9 +601,9 @@ export class GroupTaskService {
    * Parse an Excel file buffer into validated task rows + per-row errors.
    *
    * Expected columns (row 1 = header):
-   *  A: Tên dự án (projectName)       — required
-   *  B: Task chung (groupTaskTitle)   — optional (chỉ điền khi tạo Group Task)
-   *  C: Task cá nhân (subtaskTitle)   — optional (chỉ điền khi tạo Subtask)
+   *  A: Tên dự án (projectName)       — required, lookup project in DB
+   *  B: Task chung (taskChungTitle)   — optional (tạo Task chung/Subtask)
+   *  C: Task cá nhân (taskCaNhanTitle) — optional (tạo Task cá nhân/Individual)
    *  D: Staff (staffUsername)         — required if C có giá trị
    *  E: Yêu cầu bằng chứng (requiresEvidence) — "x" hoặc trống
    * 
@@ -574,8 +640,8 @@ export class GroupTaskService {
 
       // Parse columns
       const projectName = String(row.getCell(1).value ?? '').trim();
-      const groupTaskTitle = String(row.getCell(2).value ?? '').trim() || undefined;
-      const subtaskTitle = String(row.getCell(3).value ?? '').trim() || undefined;
+      const taskChungTitle = String(row.getCell(2).value ?? '').trim() || undefined;
+      const taskCaNhanTitle = String(row.getCell(3).value ?? '').trim() || undefined;
       const staffUsername = String(row.getCell(4).value ?? '').trim() || undefined;
       const evidenceRaw = String(row.getCell(5).value ?? '').trim().toLowerCase();
 
@@ -596,10 +662,10 @@ export class GroupTaskService {
       }
 
       // Validate: đúng 1 trong 2 cột B/C có giá trị
-      const hasGroupTask = !!groupTaskTitle;
-      const hasSubtask = !!subtaskTitle;
+      const hasTaskChung = !!taskChungTitle;
+      const hasTaskCaNhan = !!taskCaNhanTitle;
 
-      if (!hasGroupTask && !hasSubtask) {
+      if (!hasTaskChung && !hasTaskCaNhan) {
         errors.push({
           row: rowNumber,
           message: 'Phải điền 1 trong 2 cột: "Task chung" (B) hoặc "Task cá nhân" (C)',
@@ -607,7 +673,7 @@ export class GroupTaskService {
         return;
       }
 
-      if (hasGroupTask && hasSubtask) {
+      if (hasTaskChung && hasTaskCaNhan) {
         errors.push({
           row: rowNumber,
           message: 'Không được điền cả 2 cột "Task chung" (B) và "Task cá nhân" (C) cùng lúc',
@@ -615,8 +681,8 @@ export class GroupTaskService {
         return;
       }
 
-      // Validate: nếu là Subtask (cột C), phải có staffUsername
-      if (hasSubtask && !staffUsername) {
+      // Validate: nếu là Task cá nhân (cột C), phải có staffUsername
+      if (hasTaskCaNhan && !staffUsername) {
         errors.push({
           row: rowNumber,
           message: 'Task cá nhân (cột C) phải có Staff (cột D)',
@@ -625,7 +691,7 @@ export class GroupTaskService {
       }
 
       // Validate: title length
-      const title = groupTaskTitle || subtaskTitle || '';
+      const title = taskChungTitle || taskCaNhanTitle || '';
       if (title.length > 255) {
         errors.push({
           row: rowNumber,
@@ -634,17 +700,17 @@ export class GroupTaskService {
         return;
       }
 
-      // Parse requiresEvidence (chỉ áp dụng Subtask)
+      // Parse requiresEvidence (chỉ áp dụng Task cá nhân)
       let requiresEvidence = false;
-      if (hasSubtask && (evidenceRaw === 'x' || evidenceRaw === 'có' || evidenceRaw === 'co' || evidenceRaw === 'yes')) {
+      if (hasTaskCaNhan && (evidenceRaw === 'x' || evidenceRaw === 'có' || evidenceRaw === 'co' || evidenceRaw === 'yes')) {
         requiresEvidence = true;
       }
 
       const dto = new BulkImportGroupTaskRowDto();
       dto.rowIndex = rowNumber;
       dto.projectName = projectName;
-      dto.groupTaskTitle = groupTaskTitle;
-      dto.subtaskTitle = subtaskTitle;
+      dto.taskChungTitle = taskChungTitle;
+      dto.taskCaNhanTitle = taskCaNhanTitle;
       dto.staffUsername = staffUsername;
       dto.requiresEvidence = requiresEvidence;
 

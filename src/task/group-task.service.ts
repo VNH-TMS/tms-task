@@ -1195,8 +1195,8 @@ export class GroupTaskService {
     // Header row — 5 columns matching parseExcelFile()
     sheet.columns = [
       { header: 'Tên dự án (*)', key: 'projectName', width: 30 },
-      { header: 'Task chung', key: 'groupTaskTitle', width: 35 },
-      { header: 'Task cá nhân', key: 'subtaskTitle', width: 35 },
+      { header: 'Task chung', key: 'taskChungTitle', width: 35 },
+      { header: 'Task cá nhân', key: 'taskCaNhanTitle', width: 35 },
       { header: 'Staff (username)', key: 'staffUsername', width: 22 },
       { header: 'Yêu cầu bằng chứng', key: 'requiresEvidence', width: 22 },
     ];
@@ -1214,28 +1214,28 @@ export class GroupTaskService {
       horizontal: 'center',
     };
 
-    // Example rows — demonstrate both Group Task and Individual Task usage
-    // Row 2: Group Task (shared task — cột B filled, cột C empty)
+    // Example rows — demonstrate 3-tier hierarchy
+    // Row 2: Task chung (cột B filled, cột C empty)
     sheet.addRow({
       projectName: '[Tên dự án của bạn]',
-      groupTaskTitle: 'Thiết kế giao diện',
-      subtaskTitle: '',
+      taskChungTitle: 'Thiết kế giao diện',
+      taskCaNhanTitle: '',
       staffUsername: '',
       requiresEvidence: '',
     });
-    // Row 3: Individual Task under most recent Group Task (cột B empty, cột C filled)
+    // Row 3: Task cá nhân under most recent Task chung (cột B empty, cột C filled)
     sheet.addRow({
       projectName: '[Tên dự án của bạn]',
-      groupTaskTitle: '',
-      subtaskTitle: 'Thiết kế banner homepage',
+      taskChungTitle: '',
+      taskCaNhanTitle: 'Thiết kế banner homepage',
       staffUsername: '[username staff]',
       requiresEvidence: 'x',
     });
-    // Row 4: Another Individual Task
+    // Row 4: Another Task cá nhân
     sheet.addRow({
       projectName: '[Tên dự án của bạn]',
-      groupTaskTitle: '',
-      subtaskTitle: 'Viết content social media',
+      taskChungTitle: '',
+      taskCaNhanTitle: 'Viết content social media',
       staffUsername: '[username staff]',
       requiresEvidence: '',
     });

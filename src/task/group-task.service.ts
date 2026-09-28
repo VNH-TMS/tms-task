@@ -651,6 +651,13 @@ export class GroupTaskService {
    *  E: Yêu cầu bằng chứng (requiresEvidence) — "x" hoặc trống
    * 
    * Validate: đúng 1 trong 2 cột B/C có giá trị (không cả 2, không cả 2 trống)
+   * 
+   * ✅ Parser improvements:
+   * - (a) Reads from "Dữ liệu" sheet only (guide sheet ignored)
+   * - (b) Skips comment rows using fixed prefixes (startsWith, not includes)
+   * - (c) Detects placeholder [...] and reports specific error
+   * - (d) Uses cell.text instead of String(cell.value) for consistent empty detection
+   * - Empty/comment rows don't count toward 100-row limit
    */
   async parseExcelFile(buffer: Buffer): Promise<{
     rows: BulkImportGroupTaskRowDto[];
@@ -660,7 +667,8 @@ export class GroupTaskService {
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
 
-    const sheet = workbook.worksheets[0];
+    // ✅ (a) Parser chỉ đọc sheet "Dữ liệu" (data sheet)
+    const sheet = workbook.getWorksheet('Dữ liệu') || workbook.worksheets[0];
     if (!sheet) {
       throw new BadRequestException('File Excel không có sheet nào');
     }
@@ -671,6 +679,35 @@ export class GroupTaskService {
 
     sheet.eachRow((row, rowNumber) => {
       if (rowNumber === 1) return; // skip header
+
+      // ✅ (d) Dùng cell.text thay String(cell.value), kể cả điều kiện dòng trống
+      const cellA = row.getCell(1);
+      const cellB = row.getCell(2);
+      const cellC = row.getCell(3);
+      const cellD = row.getCell(4);
+      const cellE = row.getCell(5);
+
+      const textA = (cellA.text ?? '').trim();
+      const textB = (cellB.text ?? '').trim();
+      const textC = (cellC.text ?? '').trim();
+      const textD = (cellD.text ?? '').trim();
+      const textE = (cellE.text ?? '').trim();
+
+      // ✅ Skip completely empty rows (all cells empty)
+      if (!textA && !textB && !textC && !textD && !textE) {
+        return; // Skip empty row silently, don't count toward limit
+      }
+
+      // ✅ (b) Dùng tiền tố cố định + startsWith, không dùng includes()
+      // Skip comment/instruction rows using fixed prefixes from template
+      if (
+        textA.startsWith('⬆') ||
+        textA.startsWith('⚠️')
+      ) {
+        return; // Skip comment row silently, don't count toward limit
+      }
+
+      // Now count as data row
       dataRowCount++;
 
       if (dataRowCount > 100) {
@@ -681,12 +718,28 @@ export class GroupTaskService {
         return;
       }
 
+      // ✅ (c) Dòng còn placeholder mẫu từ template — chỉ so sánh bằng chính xác
+      const TEMPLATE_PLACEHOLDERS = [
+        '[Tên dự án của bạn]',
+        '[username staff]',
+      ];
+      const foundPlaceholder = [textA, textB, textC, textD, textE].find(
+        (text) => TEMPLATE_PLACEHOLDERS.includes(text)
+      );
+      if (foundPlaceholder) {
+        errors.push({
+          row: rowNumber,
+          message: `Dòng chứa placeholder mẫu "${foundPlaceholder}". Vui lòng thay bằng dữ liệu thật hoặc xóa dòng này.`,
+        });
+        return;
+      }
+
       // Parse columns
-      const projectName = String(row.getCell(1).value ?? '').trim();
-      const taskChungTitle = String(row.getCell(2).value ?? '').trim() || undefined;
-      const taskCaNhanTitle = String(row.getCell(3).value ?? '').trim() || undefined;
-      const staffUsername = String(row.getCell(4).value ?? '').trim() || undefined;
-      const evidenceRaw = String(row.getCell(5).value ?? '').trim().toLowerCase();
+      const projectName = textA;
+      const taskChungTitle = textB || undefined;
+      const taskCaNhanTitle = textC || undefined;
+      const staffUsername = textD || undefined;
+      const evidenceRaw = textE.toLowerCase();
 
       // Validate: projectName bắt buộc
       if (!projectName) {
@@ -1272,7 +1325,52 @@ export class GroupTaskService {
     workbook.creator = 'VNH-TMS';
     workbook.created = new Date();
 
-    const sheet = workbook.addWorksheet('Import Tasks');
+    // ✅ (a) Ưu tiên hướng dẫn ở sheet riêng "Hướng dẫn"
+    const guideSheet = workbook.addWorksheet('Hướng dẫn');
+    guideSheet.columns = [{ header: '', key: 'content', width: 100 }];
+    
+    const guideContent = [
+      '📖 HƯỚNG DẪN IMPORT TASKS',
+      '',
+      '1. Dự án phải tồn tại sẵn trong hệ thống TRƯỚC KHI import',
+      '   - Import KHÔNG tự tạo dự án mới',
+      '   - Tên dự án (cột A) phải khớp CHÍNH XÁC với tên trong hệ thống',
+      '',
+      '2. Cấu trúc 3-tier hierarchy:',
+      '   - Cột B (Task chung): Task cấp 2 - Subtask (shared task)',
+      '   - Cột C (Task cá nhân): Task cấp 3 - Individual task (giao cho 1 staff)',
+      '   - MỖI DÒNG chỉ điền 1 trong 2 cột B hoặc C (KHÔNG cả 2, KHÔNG bỏ trống cả 2)',
+      '',
+      '3. Task cá nhân (cột C) BẮT BUỘC có Staff (cột D)',
+      '   - Cột D: username của staff (KHÔNG phải tên hiển thị)',
+      '   - Nếu staff chưa là member của nhóm, hệ thống tự gửi lời mời',
+      '',
+      '4. Yêu cầu bằng chứng (cột E):',
+      '   - Chỉ áp dụng cho Task cá nhân (cột C)',
+      '   - Điền "x" nếu yêu cầu staff upload bằng chứng khi hoàn thành',
+      '   - Bỏ trống nếu không yêu cầu',
+      '',
+      '5. Giới hạn: Tối đa 100 dòng dữ liệu/lần import',
+      '',
+      '⚠️ LƯU Ý QUAN TRỌNG:',
+      '   - Xóa các dòng ví dụ trong sheet "Dữ liệu" trước khi nhập dữ liệu thật',
+      '   - Không để placeholder [...] trong dữ liệu thật',
+      '   - Dòng comment (bắt đầu bằng ⬆ hoặc ⚠️) sẽ tự động bỏ qua',
+    ];
+    
+    guideContent.forEach((line, idx) => {
+      const row = guideSheet.addRow({ content: line });
+      if (idx === 0) {
+        row.font = { bold: true, size: 14, color: { argb: 'FF2563EB' } };
+      } else if (line.startsWith('⚠️')) {
+        row.font = { bold: true, color: { argb: 'FFEA580C' } };
+      } else if (line.match(/^\d+\./)) {
+        row.font = { bold: true };
+      }
+    });
+
+    // Data sheet — parser will read this sheet only
+    const sheet = workbook.addWorksheet('Dữ liệu');
 
     // Header row — 5 columns matching parseExcelFile()
     sheet.columns = [
@@ -1333,7 +1431,7 @@ export class GroupTaskService {
       row.font = { italic: true, color: { argb: 'FF6B7280' } };
     }
 
-    // Add instruction notes below example data
+    // ✅ (b) Dùng đúng chuỗi thật trong template — Add instruction notes below example data
     const noteRow1 = sheet.addRow({
       projectName: '⬆ Xóa các dòng ví dụ trên trước khi nhập dữ liệu thật',
     });

@@ -405,7 +405,7 @@ export class GroupTaskService {
     // First pass: count occurrences
     for (const project of projects) {
       const normalizedTitle = project.title.toLowerCase().trim();
-      const groupName = groupIdToName.get(project.groupId) || project.groupId;
+      const groupName = groupIdToName.get(project.groupId!) || project.groupId || 'Unknown';
 
       if (!titleCounter.has(normalizedTitle)) {
         titleCounter.set(normalizedTitle, []);
@@ -413,7 +413,7 @@ export class GroupTaskService {
       titleCounter.get(normalizedTitle)!.push({
         projectId: project.id,
         projectTitle: project.title,
-        groupId: project.groupId,
+        groupId: project.groupId!,
         groupName,
       });
     }
@@ -729,6 +729,8 @@ export class GroupTaskService {
   /**
    * Shared validation + preparation logic for both preview and import.
    * Returns fully validated + enriched data ready for processing.
+   * 
+   * NEW: Maps by projectId (not group name), validates 3-tier hierarchy
    */
   private async validateAndPrepareImport(
     userId: string,
@@ -736,6 +738,8 @@ export class GroupTaskService {
   ): Promise<{
     validRows: Array<{
       row: BulkImportGroupTaskRowDto;
+      projectId: string;
+      projectTitle: string;
       groupId: string;
       groupName: string;
       staffUserId?: string;
@@ -753,16 +757,19 @@ export class GroupTaskService {
       }
     >;
   }> {
-    // BƯỚC 1: Build Groups Cache
-    const groupsCache = await this.buildUserGroupsCache(userId);
+    // BƯỚC 1: Build Projects Cache
+    const projectsCache = await this.buildUserProjectsCache(userId);
 
     // BƯỚC 2: Parse Excel File
     const { rows, errors } = await this.parseExcelFile(fileBuffer);
 
     // BƯỚC 3: Initialize Tracking Variables
-    const currentGroupTaskId = new Map<string, string>();
+    // Track current Task chung by projectId (not projectName)
+    const currentTaskChungId = new Map<string, string>();
     const validRows: Array<{
       row: BulkImportGroupTaskRowDto;
+      projectId: string;
+      projectTitle: string;
       groupId: string;
       groupName: string;
       staffUserId?: string;
@@ -783,32 +790,32 @@ export class GroupTaskService {
 
     // BƯỚC 4: Loop Through Rows Tuần Tự
     for (const row of rows) {
-      const projectKey = row.projectName.toLowerCase();
-
       try {
-        // Sub-step 4.1: Lookup & Verify Group Ownership
-        const { groupId, groupName } = this.lookupAndVerifyOwnership(
+        // Sub-step 4.1: Lookup Project & Verify Ownership
+        const { projectId, projectTitle, groupId, groupName } = this.lookupAndVerifyProjectOwnership(
           row.projectName,
-          groupsCache,
+          projectsCache,
         );
 
         // Sub-step 4.2: Branch by Task Type
-        if (row.groupTaskTitle) {
-          // ===== CASE: GROUP TASK =====
-          const tempTaskId = `preview-group-${randomUUID()}`;
-          currentGroupTaskId.set(projectKey, tempTaskId);
+        if (row.taskChungTitle) {
+          // ===== CASE: TASK CHUNG (SUBTASK) =====
+          const tempTaskId = `preview-subtask-${randomUUID()}`;
+          currentTaskChungId.set(projectId, tempTaskId);
 
           validRows.push({
             row,
+            projectId,
+            projectTitle,
             groupId,
             groupName,
           });
-        } else if (row.subtaskTitle) {
-          // ===== CASE: SUBTASK =====
+        } else if (row.taskCaNhanTitle) {
+          // ===== CASE: TASK CÁ NHÂN (INDIVIDUAL) =====
 
-          // Sub-step 4.2.1: Check Parent Exists
-          const parentTaskId = currentGroupTaskId.get(projectKey);
-          if (!parentTaskId) {
+          // Sub-step 4.2.1: Check Parent Task Chung Exists
+          const parentTaskChungId = currentTaskChungId.get(projectId);
+          if (!parentTaskChungId) {
             previewErrors.push({
               row: row.rowIndex,
               message: `Chưa có Task chung nào phía trên trong dự án "${row.projectName}"`,
@@ -859,6 +866,8 @@ export class GroupTaskService {
 
           validRows.push({
             row,
+            projectId,
+            projectTitle,
             groupId,
             groupName,
             staffUserId: staffUser.id,
@@ -925,12 +934,15 @@ export class GroupTaskService {
   /**
    * Bulk import group tasks from Excel file buffer.
    *
-   * Flow:
+   * Flow (3-TIER):
    *  1. Validate + prepare (shared with preview)
-   *  2. Create tasks in DB (Group Task → Subtask with parent-child relationship)
+   *  2. Create tasks in DB: Subtask (Task chung) → Individual Task (Task cá nhân)
    *  3. Create invitations for non-member staff
    *  4. Send batched notifications per (assigneeId, groupId)
    *  5. Return result summary with importBatchId
+   * 
+   * NOTE: Column B creates Subtask (taskType='subtask', parentTaskId=projectId)
+   *       Column C creates Individual Task (taskType='individual', parentTaskId=subtaskId)
    */
   async bulkImportGroupTasks(
     userId: string,
@@ -951,10 +963,10 @@ export class GroupTaskService {
     // Generate import batch ID (UUID) for tracking
     const importBatchId = randomUUID();
 
-    // Track created tasks: Map<projectName (lowercase), { groupTaskId, groupId }>
-    const createdGroupTasks = new Map<
+    // Track created Task chung (Subtask) by projectId
+    const createdTaskChung = new Map<
       string,
-      { groupTaskId: string; groupId: string }
+      { taskChungId: string; groupId: string }
     >();
 
     // Track pending assignments for invitation creation
@@ -976,22 +988,21 @@ export class GroupTaskService {
 
     // Loop through validRows and create tasks
     for (const validRow of validRows) {
-      const { row, groupId, groupName, staffUserId, isMember } = validRow;
-      const projectKey = row.projectName.toLowerCase();
+      const { row, projectId, projectTitle, groupId, groupName, staffUserId, isMember } = validRow;
 
       try {
-        if (row.groupTaskTitle) {
-          // ===== CREATE GROUP TASK =====
-          const groupTask = await this.prisma.task.create({
+        if (row.taskChungTitle) {
+          // ===== CREATE TASK CHUNG (SUBTASK) =====
+          const taskChung = await this.prisma.task.create({
             data: {
-              title: row.groupTaskTitle,
+              title: row.taskChungTitle,
               description: null,
               context: 'group',
-              taskType: 'group',
+              taskType: 'subtask',
               ownerId: userId,
               groupId: groupId,
-              assignedTo: null,
-              parentTaskId: null,
+              assignedTo: null, // Task chung không assign cho ai
+              parentTaskId: projectId, // Parent = project (existing group task)
               createdBy: userId,
               executionStatus: 'todo',
               approvalStatus: null,
@@ -1001,18 +1012,18 @@ export class GroupTaskService {
             },
           });
 
-          // Save to tracker for subsequent Subtasks
-          createdGroupTasks.set(projectKey, {
-            groupTaskId: groupTask.id,
+          // Save to tracker for subsequent Individual Tasks
+          createdTaskChung.set(projectId, {
+            taskChungId: taskChung.id,
             groupId: groupId,
           });
 
           successCount++;
-        } else if (row.subtaskTitle) {
-          // ===== CREATE SUBTASK =====
+        } else if (row.taskCaNhanTitle) {
+          // ===== CREATE TASK CÁ NHÂN (INDIVIDUAL TASK) =====
 
-          // Get parent Group Task from tracker
-          const parent = createdGroupTasks.get(projectKey);
+          // Get parent Task chung from tracker
+          const parent = createdTaskChung.get(projectId);
           if (!parent) {
             importErrors.push({
               row: row.rowIndex,
@@ -1023,19 +1034,19 @@ export class GroupTaskService {
 
           const executionStatus = isMember ? 'todo' : 'pending_assignment';
 
-          const subtask = await this.prisma.task.create({
+          const individualTask = await this.prisma.task.create({
             data: {
-              title: row.subtaskTitle,
+              title: row.taskCaNhanTitle,
               description: null,
               context: 'group',
               taskType: 'individual',
               ownerId: userId,
               groupId: parent.groupId,
               assignedTo: staffUserId,
-              parentTaskId: parent.groupTaskId,
+              parentTaskId: parent.taskChungId, // Parent = Task chung (subtask)
               createdBy: userId,
               executionStatus: executionStatus,
-              approvalStatus: null,
+              approvalStatus: 'pending',
               requiresEvidence: row.requiresEvidence ?? false,
               importBatchId: importBatchId,
               invitationId: null,
@@ -1059,7 +1070,7 @@ export class GroupTaskService {
           // If staff not member, track for invitation
           if (!isMember) {
             pendingAssignments.push({
-              taskId: subtask.id,
+              taskId: individualTask.id,
               groupId: parent.groupId,
               staffUserId: staffUserId!,
               staffUsername: row.staffUsername!,

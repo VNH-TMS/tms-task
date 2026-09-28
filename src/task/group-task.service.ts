@@ -598,6 +598,49 @@ export class GroupTaskService {
   }
 
   /**
+   * Send batch notification to leader about failed task assignments.
+   * Called by reconcilePendingAssignments when invitations are rejected/expired.
+   */
+  private async sendAssignmentFailedNotification(payload: {
+    userId: string;
+    failedTasks: Array<{
+      taskId: string;
+      taskTitle: string;
+      staffUsername: string;
+      reason: string;
+    }>;
+  }): Promise<void> {
+    try {
+      const taskList = payload.failedTasks
+        .map((t) => `"${t.taskTitle}" (${t.staffUsername} - ${t.reason})`)
+        .join(', ');
+
+      const res = await fetch(
+        `${NOTIFICATION_SERVICE_URL}/notifications`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            userId: payload.userId,
+            triggerType: 'assignment_failed',
+            recipientScope: 'individual',
+            title: 'Task assignment thất bại',
+            message: `${payload.failedTasks.length} task không thể giao do invitation bị từ chối/hết hạn: ${taskList}`,
+            entityType: 'task',
+            entityId: payload.failedTasks[0]?.taskId || null,
+            actorId: null,
+          }),
+        },
+      );
+      if (!res.ok) {
+        this.logger.warn(`Assignment failed notification send failed: ${res.status}`);
+      }
+    } catch (err) {
+      this.logger.warn(`Notification service unreachable: ${err}`);
+    }
+  }
+
+  /**
    * Parse an Excel file buffer into validated task rows + per-row errors.
    *
    * Expected columns (row 1 = header):
@@ -1268,15 +1311,17 @@ export class GroupTaskService {
   /**
    * Cron job: Reconcile tasks in pending_assignment status with invitation statuses.
    * 
-   * Runs every 5 minutes to check if invitations linked to pending_assignment tasks
+   * Runs every 15 minutes to check if invitations linked to pending_assignment tasks
    * have been accepted/rejected/expired, and update task status accordingly.
    * 
    * This is 1 of 3 defensive layers to ensure tasks don't get stuck in pending_assignment:
    * 1. Real-time webhook from tms-group when invitation is accepted/rejected (ideal)
-   * 2. This cron job (backup reconciliation every 5 minutes)
+   * 2. This cron job (backup reconciliation every 15 minutes)
    * 3. Manual admin reconciliation API (last resort)
+   * 
+   * NEW (3-tier): Only Individual tasks can have pending_assignment status.
    */
-  @Cron(CronExpression.EVERY_5_MINUTES)
+  @Cron('0 */15 * * * *') // Every 15 minutes
   async reconcilePendingAssignments() {
     this.logger.log('Starting reconciliation of pending_assignment tasks...');
 
@@ -1320,8 +1365,14 @@ export class GroupTaskService {
       }
 
       let acceptedCount = 0;
-      let rejectedCount = 0;
+      let failedCount = 0; // Changed from rejectedCount
       let errorCount = 0;
+
+      // Track failed tasks for batch notification to leaders
+      const failedTasksByOwner = new Map<
+        string,
+        Array<{ taskId: string; taskTitle: string; staffUsername: string; reason: string }>
+      >();
 
       // Process each group
       for (const [groupId, tasks] of tasksByGroup) {
@@ -1369,15 +1420,39 @@ export class GroupTaskService {
               invitationStatus === 'rejected' ||
               invitationStatus === 'expired'
             ) {
-              // Invitation rejected/expired → delete task
-              await this.prisma.task.delete({
+              // Invitation rejected/expired → move to assignment_failed (DO NOT DELETE)
+              const updatedTask = await this.prisma.task.update({
                 where: { id: task.id },
+                data: {
+                  executionStatus: 'assignment_failed',
+                  invitationId: null, // Clear invitation link
+                },
+                select: {
+                  id: true,
+                  title: true,
+                  ownerId: true,
+                  assignedTo: true,
+                },
               });
 
               this.logger.log(
-                `Task ${task.id} deleted (invitation ${invitationStatus} by ${task.assignedTo})`,
+                `Task ${task.id} moved to assignment_failed (invitation ${invitationStatus} by ${task.assignedTo})`,
               );
-              rejectedCount++;
+              failedCount++;
+
+              // Track for batch notification to owner (leader)
+              const ownerId = updatedTask.ownerId;
+              if (ownerId) {
+                if (!failedTasksByOwner.has(ownerId)) {
+                  failedTasksByOwner.set(ownerId, []);
+                }
+                failedTasksByOwner.get(ownerId)!.push({
+                  taskId: updatedTask.id,
+                  taskTitle: updatedTask.title,
+                  staffUsername: updatedTask.assignedTo || 'unknown',
+                  reason: invitationStatus,
+                });
+              }
             }
             // If status is 'pending', do nothing (wait for next reconciliation)
           }
@@ -1387,8 +1462,25 @@ export class GroupTaskService {
         }
       }
 
+      // Send batch notifications to leaders about failed assignments
+      for (const [ownerId, failedTasks] of failedTasksByOwner) {
+        try {
+          await this.sendAssignmentFailedNotification({
+            userId: ownerId,
+            failedTasks,
+          });
+          this.logger.log(
+            `Sent assignment_failed notification to owner ${ownerId} for ${failedTasks.length} tasks`,
+          );
+        } catch (err) {
+          this.logger.warn(
+            `Failed to send assignment_failed notification to ${ownerId}: ${err}`,
+          );
+        }
+      }
+
       this.logger.log(
-        `Reconciliation complete: ${acceptedCount} activated, ${rejectedCount} deleted, ${errorCount} errors`,
+        `Reconciliation complete: ${acceptedCount} activated, ${failedCount} failed, ${errorCount} errors`,
       );
     } catch (err) {
       this.logger.error('Reconciliation job failed', err);

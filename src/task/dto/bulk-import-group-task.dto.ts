@@ -141,6 +141,35 @@ export class StaffInvitationPreview {
 }
 
 /**
+ * Enhanced preview for validTasks with hierarchical structure
+ */
+export class ValidTaskPreview {
+  @ApiProperty({ description: 'Row number in Excel file', example: 2 })
+  row!: number;
+
+  @ApiProperty({ description: 'Project name', example: 'Dự án Website Q3' })
+  projectName!: string;
+
+  @ApiProperty({ description: 'Group name', example: 'Marketing Team' })
+  groupName!: string;
+
+  @ApiPropertyOptional({ description: 'Subtask title (Task chung)', example: 'Thiết kế giao diện' })
+  taskChungTitle?: string;
+
+  @ApiPropertyOptional({ description: 'Individual task title (Task cá nhân)', example: 'Vẽ wireframe trang chủ' })
+  taskCaNhanTitle?: string;
+
+  @ApiPropertyOptional({ description: 'Assigned staff username', example: 'quynh' })
+  staffUsername?: string;
+
+  @ApiProperty({ description: 'Requires evidence', example: false })
+  requiresEvidence!: boolean;
+
+  @ApiProperty({ description: 'Is staff already a group member', example: true })
+  isMember!: boolean;
+}
+
+/**
  * Kết quả trả về sau khi import (hoặc preview).
  * NEW: includes invitation tracking for non-member staff
  */
@@ -165,11 +194,11 @@ export class BulkImportResultDto {
 
   @ApiPropertyOptional({
     description:
-      'Danh sách task đã parse thành công (chỉ trả về khi preview, không có khi import thật)',
-    type: [BulkImportGroupTaskRowDto],
+      'Danh sách task đã parse thành công với thông tin đầy đủ cho preview UI (chỉ trả về khi preview)',
+    type: [ValidTaskPreview],
   })
   @IsOptional()
-  validTasks?: BulkImportGroupTaskRowDto[];
+  validTasks?: ValidTaskPreview[];
 
   @ApiPropertyOptional({
     description: 'Danh sách staff cần được mời vào group (preview only)',

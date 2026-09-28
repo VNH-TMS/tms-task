@@ -968,7 +968,16 @@ export class GroupTaskService {
       successCount: validRows.length,
       failedCount: errors.length,
       errors: errors,
-      validTasks: validRows.map((v) => v.row),
+      validTasks: validRows.map((v) => ({
+        row: v.row.rowIndex,
+        projectName: v.row.projectName,
+        groupName: v.groupName,
+        taskChungTitle: v.row.taskChungTitle,
+        taskCaNhanTitle: v.row.taskCaNhanTitle,
+        staffUsername: v.row.staffUsername,
+        requiresEvidence: v.row.requiresEvidence ?? false,
+        isMember: v.isMember ?? false,
+      })),
       staffNeedingInvitation: staffInvitationPreviews,
       pendingAssignmentCount: staffNeedingInvitation.size,
     };
@@ -1029,6 +1038,29 @@ export class GroupTaskService {
       { assigneeId: string; groupId: string; taskCount: number }
     >();
 
+    // Track max orderIndex per projectId for Subtasks
+    const maxOrderIndexByProject = new Map<string, number>();
+
+    // Pre-calculate max orderIndex for each project to assign sequential orderIndex to new Subtasks
+    for (const validRow of validRows) {
+      const { projectId, row } = validRow;
+      if (row.taskChungTitle && !maxOrderIndexByProject.has(projectId)) {
+        // Get max orderIndex from existing Subtasks in this project
+        const existingSubtasks = await this.prisma.task.findMany({
+          where: {
+            parentTaskId: projectId,
+            taskType: 'subtask',
+            deletedAt: null,
+          },
+          orderBy: { orderIndex: 'desc' },
+          take: 1,
+          select: { orderIndex: true },
+        });
+        const maxIndex = existingSubtasks[0]?.orderIndex ?? 0;
+        maxOrderIndexByProject.set(projectId, maxIndex);
+      }
+    }
+
     // Loop through validRows and create tasks
     for (const validRow of validRows) {
       const { row, projectId, projectTitle, groupId, groupName, staffUserId, isMember } = validRow;
@@ -1036,6 +1068,12 @@ export class GroupTaskService {
       try {
         if (row.taskChungTitle) {
           // ===== CREATE TASK CHUNG (SUBTASK) =====
+
+          // Get next orderIndex for this project
+          const currentMaxIndex = maxOrderIndexByProject.get(projectId) ?? 0;
+          const nextOrderIndex = currentMaxIndex + 1;
+          maxOrderIndexByProject.set(projectId, nextOrderIndex); // Increment for next subtask
+
           const taskChung = await this.prisma.task.create({
             data: {
               title: row.taskChungTitle,
@@ -1052,6 +1090,7 @@ export class GroupTaskService {
               requiresEvidence: false,
               importBatchId: importBatchId,
               invitationId: null,
+              orderIndex: nextOrderIndex, // Assign sequential orderIndex
             },
           });
 
@@ -1294,11 +1333,16 @@ export class GroupTaskService {
       row.font = { italic: true, color: { argb: 'FF6B7280' } };
     }
 
-    // Add instruction note below example data
-    const noteRow = sheet.addRow({
+    // Add instruction notes below example data
+    const noteRow1 = sheet.addRow({
       projectName: '⬆ Xóa các dòng ví dụ trên trước khi nhập dữ liệu thật',
     });
-    noteRow.font = { bold: true, color: { argb: 'FFDC2626' } };
+    noteRow1.font = { bold: true, color: { argb: 'FFDC2626' } };
+
+    const noteRow2 = sheet.addRow({
+      projectName: '⚠️ LƯU Ý: Dự án phải tồn tại sẵn trong hệ thống. Import không tự tạo dự án.',
+    });
+    noteRow2.font = { bold: true, color: { argb: 'FFEA580C' } }; // Orange warning
 
     const arrayBuffer = await workbook.xlsx.writeBuffer();
     return Buffer.from(arrayBuffer);

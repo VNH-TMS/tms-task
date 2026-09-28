@@ -18,4 +18,5 @@ export {
   ImportRowError,
   BulkImportResultDto,
   StaffInvitationPreview,
+  ValidTaskPreview,
 } from './bulk-import-group-task.dto.js';

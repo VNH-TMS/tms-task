@@ -1024,6 +1024,7 @@ export class GroupTaskService {
       validTasks: validRows.map((v) => ({
         row: v.row.rowIndex,
         projectName: v.row.projectName,
+        groupId: v.groupId,
         groupName: v.groupName,
         taskChungTitle: v.row.taskChungTitle,
         taskCaNhanTitle: v.row.taskCaNhanTitle,

@@ -150,6 +150,9 @@ export class ValidTaskPreview {
   @ApiProperty({ description: 'Project name', example: 'Dự án Website Q3' })
   projectName!: string;
 
+  @ApiProperty({ description: 'Group ID (UUID)', example: 'ba5d1060-ecc1-4f9c-88a7-e6f3e2eca7a2' })
+  groupId!: string;
+
   @ApiProperty({ description: 'Group name', example: 'Marketing Team' })
   groupName!: string;
 

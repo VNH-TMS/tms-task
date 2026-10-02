@@ -156,6 +156,12 @@ export class ValidTaskPreview {
   @ApiProperty({ description: 'Group name', example: 'Marketing Team' })
   groupName!: string;
 
+  @ApiProperty({ 
+    description: 'Whether this project will be created new (true) or already exists (false)', 
+    example: false 
+  })
+  isNewProject!: boolean;
+
   @ApiPropertyOptional({ description: 'Subtask title (Task chung)', example: 'Thiết kế giao diện' })
   taskChungTitle?: string;
 
@@ -173,8 +179,37 @@ export class ValidTaskPreview {
 }
 
 /**
+ * Info about a new project that will be created during import
+ */
+export class NewProjectInfo {
+  @ApiProperty({ description: 'Project name to be created', example: 'Dự án ABC' })
+  projectName!: string;
+
+  @ApiProperty({ description: 'First row where this project name appeared', example: 2 })
+  firstRow!: number;
+}
+
+/**
+ * Info about an existing project that will be reused
+ */
+export class ExistingProjectInfo {
+  @ApiProperty({ description: 'Project ID (UUID)', example: 'proj-uuid-...' })
+  projectId!: string;
+
+  @ApiProperty({ description: 'Project title', example: 'Dự án Website Q3' })
+  projectTitle!: string;
+
+  @ApiProperty({ description: 'Group ID (UUID)', example: 'group-uuid-...' })
+  groupId!: string;
+
+  @ApiProperty({ description: 'Group name', example: 'Marketing Team' })
+  groupName!: string;
+}
+
+/**
  * Kết quả trả về sau khi import (hoặc preview).
  * NEW: includes invitation tracking for non-member staff
+ * NEW: includes new/existing project tracking for auto-create feature
  */
 export class BulkImportResultDto {
   @ApiProperty({ description: 'Số task tạo thành công', example: 8 })
@@ -209,6 +244,27 @@ export class BulkImportResultDto {
   })
   @IsOptional()
   staffNeedingInvitation?: StaffInvitationPreview[];
+
+  @ApiPropertyOptional({
+    description: 'List of new projects that will be created (preview only)',
+    type: [NewProjectInfo],
+  })
+  @IsOptional()
+  newProjects?: NewProjectInfo[];
+
+  @ApiPropertyOptional({
+    description: 'List of existing projects that will be reused (preview only)',
+    type: [ExistingProjectInfo],
+  })
+  @IsOptional()
+  existingProjects?: ExistingProjectInfo[];
+
+  @ApiPropertyOptional({
+    description: 'Number of new projects created (import only)',
+    example: 2,
+  })
+  @IsOptional()
+  newProjectsCreated?: number;
 
   @ApiPropertyOptional({
     description: 'Import batch ID (UUID) để tracking các task từ cùng 1 lần import',

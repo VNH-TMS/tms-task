@@ -326,20 +326,16 @@ export class GroupTaskService {
   // ============================================================
 
   /**
-   * Build a map of projectName -> project info for user-owned groups.
-   * Step 1: Call GET /groups to get groups where user is owner
-   * Step 2: Query DB to get all projects (taskType='group', parentTaskId=null) in those groups
-   * 
-   * Returns Map<projectName (lowercase, trimmed), project info>
-   * Handles duplicate project names with "GroupName::ProjectName" syntax
+   * Get groups where user is owner and build groupId -> groupName map.
+   * Returns { ownedGroupIds, groupIdToName } for permission checks + project cache.
    */
-  private async buildUserProjectsCache(
+  private async buildUserGroupsCache(
     userId: string,
-  ): Promise<Map<string, { projectId: string; projectTitle: string; groupId: string; groupName: string; isAmbiguous?: boolean; conflictGroups?: string[] }>> {
-    // Step 1: Get groups where user is owner
+  ): Promise<{
+    ownedGroupIds: string[];
+    groupIdToName: Map<string, string>;
+  }> {
     const url = `${GROUP_SERVICE_URL}/groups`;
-    let ownedGroupIds: string[] = [];
-    const groupIdToName = new Map<string, string>();
 
     try {
       const res = await fetch(url, {
@@ -351,7 +347,7 @@ export class GroupTaskService {
 
       if (!res.ok) {
         const body = await res.text();
-        this.logger.warn(`buildUserProjectsCache: GET /groups failed ${res.status} — ${body}`);
+        this.logger.warn(`buildUserGroupsCache: GET /groups failed ${res.status} — ${body}`);
         throw new BadRequestException(
           `Không thể lấy danh sách nhóm của bạn (status ${res.status})`,
         );
@@ -364,21 +360,39 @@ export class GroupTaskService {
 
       // Filter groups where user is owner
       const ownerGroups = groups.filter(g => g.myRole === 'owner');
-      ownedGroupIds = ownerGroups.map(g => g.id);
+      const ownedGroupIds = ownerGroups.map(g => g.id);
+      const groupIdToName = new Map<string, string>();
       ownerGroups.forEach(g => groupIdToName.set(g.id, g.name));
 
       this.logger.debug(`[DEBUG] User ${userId} owns ${ownedGroupIds.length} groups`);
 
-      if (ownedGroupIds.length === 0) {
-        this.logger.warn(`[DEBUG] User ${userId} does not own any groups`);
-        return new Map();
-      }
+      return { ownedGroupIds, groupIdToName };
     } catch (err) {
       if (err instanceof BadRequestException) throw err;
       this.logger.error(`tms-group unreachable: ${err}`);
       throw new BadRequestException(
         'Không thể kết nối tới dịch vụ nhóm (tms-group). Vui lòng thử lại.',
       );
+    }
+  }
+
+  /**
+   * Build a map of projectName -> project info for user-owned groups.
+   * Step 1: Get groups where user is owner (via buildUserGroupsCache)
+   * Step 2: Query DB to get all projects (taskType='group', parentTaskId=null) in those groups
+   * 
+   * Returns Map<projectName (lowercase, trimmed), project info>
+   * Handles duplicate project names with "GroupName::ProjectName" syntax
+   */
+  private async buildUserProjectsCache(
+    userId: string,
+  ): Promise<Map<string, { projectId: string; projectTitle: string; groupId: string; groupName: string; isAmbiguous?: boolean; conflictGroups?: string[] }>> {
+    // Step 1: Get groups where user is owner
+    const { ownedGroupIds, groupIdToName } = await this.buildUserGroupsCache(userId);
+
+    if (ownedGroupIds.length === 0) {
+      this.logger.warn(`[DEBUG] User ${userId} does not own any groups`);
+      return new Map();
     }
 
     // Step 2: Query DB for projects in owned groups

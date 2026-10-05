@@ -933,11 +933,25 @@ export class GroupTaskService {
 
         const normalizedProjectName = row.projectName.toLowerCase().trim();
 
-        // Try to find in existing projects cache
+        // Check ambiguous FIRST — must error, never auto-create
+        const cachedEntry = projectsCache.get(normalizedProjectName);
+        if (cachedEntry?.isAmbiguous) {
+          const groupsList = cachedEntry.conflictGroups?.join('", "') || '';
+          previewErrors.push({
+            row: row.rowIndex,
+            message:
+              `Dự án "${row.projectName}" tồn tại trong nhiều nhóm: "${groupsList}". ` +
+              `Vui lòng chỉ định rõ theo cú pháp "TênNhóm::TênDựÁn" (ví dụ: "Marketing::Website Q3").`,
+          });
+          continue;
+        }
+
+        // Try to find in existing projects cache (non-ambiguous)
         let projectInfo: ReturnType<typeof this.lookupAndVerifyProjectOwnership> | undefined;
         try {
           projectInfo = this.lookupAndVerifyProjectOwnership(row.projectName, projectsCache);
         } catch (lookupErr) {
+          // Only "not found" reaches here (ambiguous already handled above)
           if (lookupErr instanceof BadRequestException) {
             projectInfo = undefined; // Not found → will be new project
           } else {

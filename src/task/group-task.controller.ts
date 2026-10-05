@@ -117,9 +117,14 @@ export class GroupTaskController {
   @ApiOperation({
     summary: 'Preview import tasks từ Excel (không tạo task thật)',
     description:
-      'Upload file Excel để preview: validate dữ liệu, kiểm tra username, trả về danh sách task hợp lệ + lỗi.',
+      'Upload file Excel để preview: validate dữ liệu, kiểm tra username, trả về danh sách task hợp lệ + lỗi. Dự án mới (chưa tồn tại) sẽ được tạo trong currentGroupId khi import thật.',
   })
   @ApiConsumes('multipart/form-data')
+  @ApiQuery({
+    name: 'currentGroupId',
+    required: true,
+    description: 'Group ID hiện tại — dự án mới sẽ được tạo trong group này',
+  })
   @ApiBody({
     schema: {
       type: 'object',
@@ -132,11 +137,13 @@ export class GroupTaskController {
   @ApiResponse({ status: 200, type: BulkImportResultDto })
   async previewImport(
     @Headers('x-user-id') uid: string | undefined,
+    @Query('currentGroupId') currentGroupId: string | undefined,
     @UploadedFile() file: UploadedFileType,
   ) {
     const userId = this.getUserId(uid);
+    this.validateGroupId(currentGroupId);
     this.validateImportFile(file);
-    return this.groupTaskService.previewImportFile(userId, file.buffer);
+    return this.groupTaskService.previewImportFile(userId, currentGroupId!, file.buffer);
   }
 
   @Post('import')
@@ -146,9 +153,14 @@ export class GroupTaskController {
   @ApiOperation({
     summary: 'Import tasks từ Excel vào nhóm (owner/leader only)',
     description:
-      'Upload file Excel để tạo tasks hàng loạt. Partial import: dòng lỗi bị bỏ qua.',
+      'Upload file Excel để tạo tasks hàng loạt. Dự án mới tự động tạo trong currentGroupId. Partial import: dòng lỗi bị bỏ qua.',
   })
   @ApiConsumes('multipart/form-data')
+  @ApiQuery({
+    name: 'currentGroupId',
+    required: true,
+    description: 'Group ID hiện tại — dự án mới sẽ được tạo trong group này',
+  })
   @ApiBody({
     schema: {
       type: 'object',
@@ -161,11 +173,13 @@ export class GroupTaskController {
   @ApiResponse({ status: 201, type: BulkImportResultDto })
   async importTasks(
     @Headers('x-user-id') uid: string | undefined,
+    @Query('currentGroupId') currentGroupId: string | undefined,
     @UploadedFile() file: UploadedFileType,
   ) {
     const userId = this.getUserId(uid);
+    this.validateGroupId(currentGroupId);
     this.validateImportFile(file);
-    return this.groupTaskService.bulkImportGroupTasks(userId, file.buffer);
+    return this.groupTaskService.bulkImportGroupTasks(userId, currentGroupId!, file.buffer);
   }
 
   // ============================================================

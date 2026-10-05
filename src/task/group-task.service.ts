@@ -18,6 +18,8 @@ import {
   ImportRowError,
   BulkImportResultDto,
   StaffInvitationPreview,
+  NewProjectInfo,
+  ExistingProjectInfo,
 } from './dto/index.js';
 import { randomUUID } from 'crypto';
 import { Cron, CronExpression } from '@nestjs/schedule';
@@ -840,10 +842,13 @@ export class GroupTaskService {
    * Shared validation + preparation logic for both preview and import.
    * Returns fully validated + enriched data ready for processing.
    * 
-   * NEW: Maps by projectId (not group name), validates 3-tier hierarchy
+   * NEW: Auto-create project support — projects not found in cache are
+   * classified as "new" and will be created in currentGroupId.
+   * Case-insensitive dedup: keeps first-seen title for new projects.
    */
   private async validateAndPrepareImport(
     userId: string,
+    currentGroupId: string,
     fileBuffer: Buffer,
   ): Promise<{
     validRows: Array<{
@@ -854,6 +859,7 @@ export class GroupTaskService {
       groupName: string;
       staffUserId?: string;
       isMember?: boolean;
+      isNewProject: boolean;
     }>;
     errors: ImportRowError[];
     staffNeedingInvitation: Map<
@@ -866,15 +872,26 @@ export class GroupTaskService {
         taskCount: number;
       }
     >;
+    newProjectsMap: Map<string, { projectName: string; firstRow: number }>;
+    existingProjectsMap: Map<string, { projectId: string; projectTitle: string; groupId: string; groupName: string }>;
   }> {
-    // BƯỚC 1: Build Projects Cache
+    // BƯỚC 1: Build Groups Cache + verify currentGroupId ownership
+    const { ownedGroupIds, groupIdToName } = await this.buildUserGroupsCache(userId);
+
+    if (!ownedGroupIds.includes(currentGroupId)) {
+      throw new ForbiddenException(
+        `Bạn không có quyền owner trong group "${currentGroupId}". Chỉ owner mới được import tasks.`,
+      );
+    }
+    const currentGroupName = groupIdToName.get(currentGroupId) || currentGroupId;
+
+    // BƯỚC 2: Build Projects Cache (existing projects in owned groups)
     const projectsCache = await this.buildUserProjectsCache(userId);
 
-    // BƯỚC 2: Parse Excel File
+    // BƯỚC 3: Parse Excel File
     const { rows, errors } = await this.parseExcelFile(fileBuffer);
 
-    // BƯỚC 3: Initialize Tracking Variables
-    // Track current Task chung by projectId (not projectName)
+    // BƯỚC 4: Initialize Tracking Variables
     const currentTaskChungId = new Map<string, string>();
     const validRows: Array<{
       row: BulkImportGroupTaskRowDto;
@@ -884,6 +901,7 @@ export class GroupTaskService {
       groupName: string;
       staffUserId?: string;
       isMember?: boolean;
+      isNewProject: boolean;
     }> = [];
     const previewErrors: ImportRowError[] = [...errors];
     const staffNeedingInvitation = new Map<
@@ -898,16 +916,66 @@ export class GroupTaskService {
     >();
     const membershipCache = new Map<string, Set<string>>();
 
-    // BƯỚC 4: Loop Through Rows Tuần Tự
+    // Track new projects (case-insensitive dedup, keep first-seen title)
+    const newProjectsMap = new Map<string, { projectName: string; firstRow: number }>();
+    // Track existing projects encountered (dedup by projectId)
+    const existingProjectsMap = new Map<string, { projectId: string; projectTitle: string; groupId: string; groupName: string }>();
+
+    // BƯỚC 5: Loop Through Rows Tuần Tự
     for (const row of rows) {
       try {
-        // Sub-step 4.1: Lookup Project & Verify Ownership
-        const { projectId, projectTitle, groupId, groupName } = this.lookupAndVerifyProjectOwnership(
-          row.projectName,
-          projectsCache,
-        );
+        // Sub-step 5.1: Lookup Project — existing or new
+        let projectId: string;
+        let projectTitle: string;
+        let groupId: string;
+        let groupName: string;
+        let isNewProject = false;
 
-        // Sub-step 4.2: Branch by Task Type
+        const normalizedProjectName = row.projectName.toLowerCase().trim();
+
+        // Try to find in existing projects cache
+        let projectInfo: ReturnType<typeof this.lookupAndVerifyProjectOwnership> | undefined;
+        try {
+          projectInfo = this.lookupAndVerifyProjectOwnership(row.projectName, projectsCache);
+        } catch (lookupErr) {
+          if (lookupErr instanceof BadRequestException) {
+            projectInfo = undefined; // Not found → will be new project
+          } else {
+            throw lookupErr;
+          }
+        }
+
+        if (projectInfo) {
+          // Existing project
+          projectId = projectInfo.projectId;
+          projectTitle = projectInfo.projectTitle;
+          groupId = projectInfo.groupId;
+          groupName = projectInfo.groupName;
+
+          if (!existingProjectsMap.has(projectId)) {
+            existingProjectsMap.set(projectId, { projectId, projectTitle, groupId, groupName });
+          }
+        } else {
+          // New project — will be created in currentGroupId
+          isNewProject = true;
+          groupId = currentGroupId;
+          groupName = currentGroupName;
+
+          if (newProjectsMap.has(normalizedProjectName)) {
+            projectTitle = newProjectsMap.get(normalizedProjectName)!.projectName;
+          } else {
+            projectTitle = row.projectName.trim();
+            newProjectsMap.set(normalizedProjectName, {
+              projectName: projectTitle,
+              firstRow: row.rowIndex,
+            });
+          }
+
+          // Stable temp ID per project name (for Task chung tracking)
+          projectId = `preview-new-project-${normalizedProjectName}`;
+        }
+
+        // Sub-step 5.2: Branch by Task Type
         if (row.taskChungTitle) {
           // ===== CASE: TASK CHUNG (SUBTASK) =====
           const tempTaskId = `preview-subtask-${randomUUID()}`;
@@ -919,11 +987,12 @@ export class GroupTaskService {
             projectTitle,
             groupId,
             groupName,
+            isNewProject,
           });
         } else if (row.taskCaNhanTitle) {
           // ===== CASE: TASK CÁ NHÂN (INDIVIDUAL) =====
 
-          // Sub-step 4.2.1: Check Parent Task Chung Exists
+          // Sub-step 5.2.1: Check Parent Task Chung Exists
           const parentTaskChungId = currentTaskChungId.get(projectId);
           if (!parentTaskChungId) {
             previewErrors.push({
@@ -933,7 +1002,7 @@ export class GroupTaskService {
             continue;
           }
 
-          // Sub-step 4.2.2: Lookup Staff in Keycloak
+          // Sub-step 5.2.2: Lookup Staff in Keycloak
           const staffUser = await this.keycloakService.getUserByUsername(
             row.staffUsername!,
           );
@@ -945,7 +1014,7 @@ export class GroupTaskService {
             continue;
           }
 
-          // Sub-step 4.2.3: Check Staff Membership in Group
+          // Sub-step 5.2.3: Check Staff Membership in Group
           if (!membershipCache.has(groupId)) {
             const members = await this.fetchGroupMembers(userId, groupId);
             const memberIds = new Set(members.map((m) => m.userId));
@@ -982,6 +1051,7 @@ export class GroupTaskService {
             groupName,
             staffUserId: staffUser.id,
             isMember,
+            isNewProject,
           });
         }
       } catch (err) {
@@ -1003,19 +1073,24 @@ export class GroupTaskService {
       validRows,
       errors: previewErrors,
       staffNeedingInvitation,
+      newProjectsMap,
+      existingProjectsMap,
     };
   }
 
   /**
    * Preview import — parse Excel and validate WITHOUT inserting.
+   * Returns new/existing project classification for UI preview.
+   * NO DB writes — new projects get temp IDs like `preview-new-project-*`.
    */
   async previewImportFile(
     userId: string,
+    currentGroupId: string,
     fileBuffer: Buffer,
   ): Promise<BulkImportResultDto> {
     // Call shared validation
-    const { validRows, errors, staffNeedingInvitation } =
-      await this.validateAndPrepareImport(userId, fileBuffer);
+    const { validRows, errors, staffNeedingInvitation, newProjectsMap, existingProjectsMap } =
+      await this.validateAndPrepareImport(userId, currentGroupId, fileBuffer);
 
     // Parse Excel to get totalRows count
     const { rows, errors: parseErrors } = await this.parseExcelFile(fileBuffer);
@@ -1028,6 +1103,20 @@ export class GroupTaskService {
       taskCount: s.taskCount,
       userId: s.userId,
       displayName: s.displayName,
+    }));
+
+    // Convert newProjectsMap to NewProjectInfo[]
+    const newProjects: NewProjectInfo[] = Array.from(newProjectsMap.values()).map((p) => ({
+      projectName: p.projectName,
+      firstRow: p.firstRow,
+    }));
+
+    // Convert existingProjectsMap to ExistingProjectInfo[]
+    const existingProjects: ExistingProjectInfo[] = Array.from(existingProjectsMap.values()).map((p) => ({
+      projectId: p.projectId,
+      projectTitle: p.projectTitle,
+      groupId: p.groupId,
+      groupName: p.groupName,
     }));
 
     return {
@@ -1045,9 +1134,12 @@ export class GroupTaskService {
         staffUsername: v.row.staffUsername,
         requiresEvidence: v.row.requiresEvidence ?? false,
         isMember: v.isMember ?? false,
+        isNewProject: v.isNewProject,
       })),
       staffNeedingInvitation: staffInvitationPreviews,
       pendingAssignmentCount: staffNeedingInvitation.size,
+      newProjects,
+      existingProjects,
     };
   }
 
@@ -1066,11 +1158,12 @@ export class GroupTaskService {
    */
   async bulkImportGroupTasks(
     userId: string,
+    currentGroupId: string,
     fileBuffer: Buffer,
   ): Promise<BulkImportResultDto> {
     // Call shared validation (independent of preview)
-    const { validRows, errors, staffNeedingInvitation } =
-      await this.validateAndPrepareImport(userId, fileBuffer);
+    const { validRows, errors, staffNeedingInvitation, newProjectsMap } =
+      await this.validateAndPrepareImport(userId, currentGroupId, fileBuffer);
 
     // Parse Excel to get totalRows count
     const { rows, errors: parseErrors } =

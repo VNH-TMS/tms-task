@@ -19,4 +19,6 @@ export {
   BulkImportResultDto,
   StaffInvitationPreview,
   ValidTaskPreview,
+  NewProjectInfo,
+  ExistingProjectInfo,
 } from './bulk-import-group-task.dto.js';

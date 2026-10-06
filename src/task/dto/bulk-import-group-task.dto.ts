@@ -267,6 +267,14 @@ export class BulkImportResultDto {
   newProjectsCreated?: number;
 
   @ApiPropertyOptional({
+    description:
+      'Tên các dự án mới đã tạo nhưng có 0 task con thành công (import only). Frontend hiển thị cảnh báo nếu mảng này không rỗng.',
+    example: ['Dự án ABC'],
+  })
+  @IsOptional()
+  emptyProjects?: string[];
+
+  @ApiPropertyOptional({
     description: 'Import batch ID (UUID) để tracking các task từ cùng 1 lần import',
     example: 'f47ac10b-58cc-4372-a567-0e02b2c3d479',
   })

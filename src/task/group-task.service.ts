@@ -1195,6 +1195,8 @@ export class GroupTaskService {
     // key = normalizedProjectName, value = real projectId from DB
     const createdProjects = new Map<string, string>();
     let newProjectsCreated = 0;
+    // Track which new projects actually got at least 1 child task created successfully
+    const newProjectsWithChildren = new Set<string>();
 
     for (const [normalizedName, info] of newProjectsMap) {
       try {
@@ -1349,6 +1351,7 @@ export class GroupTaskService {
           });
 
           successCount++;
+          if (validRow.isNewProject) newProjectsWithChildren.add(projectId);
         } else if (row.taskCaNhanTitle) {
           // ===== CREATE TASK CÁ NHÂN (INDIVIDUAL TASK) =====
 
@@ -1384,6 +1387,7 @@ export class GroupTaskService {
           });
 
           successCount++;
+          if (validRow.isNewProject) newProjectsWithChildren.add(projectId);
 
           // Track notification per (assigneeId, groupId)
           const notifKey = `${staffUserId}-${parent.groupId}`;
@@ -1499,7 +1503,19 @@ export class GroupTaskService {
       }
     }
 
-    // BƯỚC 8: Return Result
+    // BƯỚC 8: Detect empty new projects (created but 0 child tasks succeeded)
+    const emptyProjects: string[] = [];
+    for (const [normalizedName, realProjectId] of createdProjects) {
+      if (!newProjectsWithChildren.has(realProjectId)) {
+        const info = newProjectsMap.get(normalizedName);
+        emptyProjects.push(info?.projectName ?? normalizedName);
+        this.logger.warn(
+          `New project "${info?.projectName}" (${realProjectId}) has 0 child tasks — leader should review/delete`,
+        );
+      }
+    }
+
+    // BƯỚC 9: Return Result
     return {
       totalRows: rows.length + parseErrors.length,
       successCount: successCount,
@@ -1508,6 +1524,7 @@ export class GroupTaskService {
       errors: importErrors,
       importBatchId: importBatchId,
       newProjectsCreated,
+      emptyProjects: emptyProjects.length > 0 ? emptyProjects : undefined,
     };
   }
 

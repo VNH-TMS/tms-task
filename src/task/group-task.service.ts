@@ -1160,12 +1160,13 @@ export class GroupTaskService {
   /**
    * Bulk import group tasks from Excel file buffer.
    *
-   * Flow (3-TIER):
+   * Flow (3-TIER + auto-create project):
    *  1. Validate + prepare (shared with preview)
-   *  2. Create tasks in DB: Subtask (Task chung) → Individual Task (Task cá nhân)
-   *  3. Create invitations for non-member staff
-   *  4. Send batched notifications per (assigneeId, groupId)
-   *  5. Return result summary with importBatchId
+   *  2. Create new projects in currentGroupId (Map dedup by normalized name)
+   *  3. Create tasks in DB: Subtask (Task chung) → Individual Task (Task cá nhân)
+   *  4. Create invitations for non-member staff
+   *  5. Send batched notifications per (assigneeId, groupId)
+   *  6. Return result summary with importBatchId + newProjectsCreated
    * 
    * NOTE: Column B creates Subtask (taskType='subtask', parentTaskId=projectId)
    *       Column C creates Individual Task (taskType='individual', parentTaskId=subtaskId)
@@ -1184,11 +1185,67 @@ export class GroupTaskService {
       await this.parseExcelFile(fileBuffer);
 
     this.logger.log(
-      `bulkImport: validated ${validRows.length} rows, ${errors.length} errors`,
+      `bulkImport: validated ${validRows.length} rows, ${errors.length} errors, ${newProjectsMap.size} new projects to create`,
     );
 
     // Generate import batch ID (UUID) for tracking
     const importBatchId = randomUUID();
+
+    // ─── STEP 2: Create new projects (dedup by normalized name) ───
+    // key = normalizedProjectName, value = real projectId from DB
+    const createdProjects = new Map<string, string>();
+    let newProjectsCreated = 0;
+
+    for (const [normalizedName, info] of newProjectsMap) {
+      try {
+        const project = await this.prisma.task.create({
+          data: {
+            title: info.projectName,
+            description: null,
+            context: 'group',
+            taskType: 'group',
+            ownerId: userId,
+            groupId: currentGroupId,
+            assignedTo: null,
+            parentTaskId: null, // Top-level project
+            createdBy: userId,
+            executionStatus: 'todo',
+            approvalStatus: null,
+            requiresEvidence: false,
+            importBatchId: importBatchId,
+            invitationId: null,
+          },
+        });
+        createdProjects.set(normalizedName, project.id);
+        newProjectsCreated++;
+        this.logger.log(
+          `Created new project "${info.projectName}" (${project.id}) in group ${currentGroupId}`,
+        );
+      } catch (err) {
+        this.logger.error(
+          `Failed to create project "${info.projectName}": ${err}`,
+        );
+        // Mark ALL rows referencing this project as errors
+        const tempId = `preview-new-project-${normalizedName}`;
+        for (const vr of validRows) {
+          if (vr.projectId === tempId) {
+            (vr as any)._skipRow = true;
+          }
+        }
+      }
+    }
+
+    // ─── STEP 3: Resolve temp projectIds to real IDs ───
+    for (const validRow of validRows) {
+      if (validRow.isNewProject) {
+        const normalizedName = validRow.row.projectName.toLowerCase().trim();
+        const realProjectId = createdProjects.get(normalizedName);
+        if (realProjectId) {
+          (validRow as any).projectId = realProjectId;
+        }
+        // If no realProjectId → project creation failed → _skipRow already set
+      }
+    }
 
     // Track created Task chung (Subtask) by projectId
     const createdTaskChung = new Map<
@@ -1217,27 +1274,43 @@ export class GroupTaskService {
     const maxOrderIndexByProject = new Map<string, number>();
 
     // Pre-calculate max orderIndex for each project to assign sequential orderIndex to new Subtasks
+    // NOTE: For new projects, they have 0 existing subtasks → start at orderIndex 0
     for (const validRow of validRows) {
+      if ((validRow as any)._skipRow) continue; // Project creation failed
       const { projectId, row } = validRow;
       if (row.taskChungTitle && !maxOrderIndexByProject.has(projectId)) {
-        // Get max orderIndex from existing Subtasks in this project
-        const existingSubtasks = await this.prisma.task.findMany({
-          where: {
-            parentTaskId: projectId,
-            taskType: 'subtask',
-            deletedAt: null,
-          },
-          orderBy: { orderIndex: 'desc' },
-          take: 1,
-          select: { orderIndex: true },
-        });
-        const maxIndex = existingSubtasks[0]?.orderIndex ?? 0;
-        maxOrderIndexByProject.set(projectId, maxIndex);
+        if (validRow.isNewProject) {
+          // New project — no existing subtasks
+          maxOrderIndexByProject.set(projectId, 0);
+        } else {
+          // Existing project — query DB for max orderIndex
+          const existingSubtasks = await this.prisma.task.findMany({
+            where: {
+              parentTaskId: projectId,
+              taskType: 'subtask',
+              deletedAt: null,
+            },
+            orderBy: { orderIndex: 'desc' },
+            take: 1,
+            select: { orderIndex: true },
+          });
+          const maxIndex = existingSubtasks[0]?.orderIndex ?? 0;
+          maxOrderIndexByProject.set(projectId, maxIndex);
+        }
       }
     }
 
-    // Loop through validRows and create tasks
+    // ─── STEP 4: Loop through validRows and create tasks ───
     for (const validRow of validRows) {
+      // Skip rows whose project failed to create
+      if ((validRow as any)._skipRow) {
+        importErrors.push({
+          row: validRow.row.rowIndex,
+          message: `Không thể tạo do dự án mới "${validRow.row.projectName}" không tạo được (xem log)`,
+        });
+        continue;
+      }
+
       const { row, projectId, projectTitle, groupId, groupName, staffUserId, isMember } = validRow;
 
       try {
@@ -1434,6 +1507,7 @@ export class GroupTaskService {
       pendingAssignmentCount: pendingAssignments.length,
       errors: importErrors,
       importBatchId: importBatchId,
+      newProjectsCreated,
     };
   }
 

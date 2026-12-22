@@ -17,7 +17,7 @@ const SAFE_EVIDENCE_URL_REGEX =
   /^(?:https?:\/\/[^\s"'<>]+|data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+)$/i;
 
 const NOTIFICATION_SERVICE_URL =
-  process.env.NOTIFICATION_SERVICE_URL || 'http://localhost:3004';
+  process.env.NOTIFICATION_SERVICE_URL || 'http://localhost:3040';
 
 /**
  * Service handling 3-tier task hierarchy:
@@ -50,7 +50,10 @@ export class HierarchyService {
     try {
       const res = await fetch(`${NOTIFICATION_SERVICE_URL}/notifications`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-internal-secret': process.env.INTERNAL_SECRET || '',
+        },
         body: JSON.stringify({
           userId: payload.userId,
           triggerType: payload.triggerType,
@@ -60,7 +63,7 @@ export class HierarchyService {
           entityType: payload.entityType || 'task',
           entityId: payload.entityId,
           actorId: payload.actorId,
-          link: payload.link,
+          link: payload.link || '/dashboard',
         }),
       });
       if (!res.ok) {
@@ -309,10 +312,11 @@ export class HierarchyService {
       this.sendNotification({
         userId: dto.assignedTo,
         triggerType: 'task_assigned',
-        title: 'New Task Assigned',
-        message: `You have been assigned a new task: "${dto.title}"`,
+        title: 'Bạn được giao công việc mới',
+        message: `Bạn vừa được giao công việc: "${dto.title}"`,
         entityId: individualTask.id,
         actorId: userId,
+        link: '/dashboard',
       });
     }
 
@@ -553,10 +557,11 @@ export class HierarchyService {
     this.sendNotification({
       userId,
       triggerType: 'subtask_member_added',
-      title: 'Added to Subtask',
-      message: `You have been added to subtask: "${subtask.title}"`,
+      title: 'Được thêm vào hạng mục công việc',
+      message: `Bạn đã được thêm vào hạng mục: "${subtask.title}"`,
       entityId: subtaskId,
       actorId: addedBy,
+      link: '/dashboard',
     });
 
     return member;
@@ -694,10 +699,11 @@ export class HierarchyService {
       this.sendNotification({
         userId: task.assignedTo,
         triggerType: 'task_approved',
-        title: 'Task Approved',
-        message: `Your task "${task.title}" has been approved`,
+        title: 'Công việc đã được phê duyệt',
+        message: `Công việc "${task.title}" của bạn đã được phê duyệt`,
         entityId: taskId,
         actorId: reviewerId,
+        link: '/dashboard',
       });
     }
 
@@ -784,10 +790,11 @@ export class HierarchyService {
       this.sendNotification({
         userId: task.assignedTo,
         triggerType: 'task_rejected',
-        title: 'Task Rejected',
-        message: `Your task "${task.title}" was rejected. Feedback: ${feedback}`,
+        title: 'Công việc cần chỉnh sửa lại',
+        message: `Công việc "${task.title}" bị từ chối. Phản hồi: ${feedback}`,
         entityId: taskId,
         actorId: reviewerId,
+        link: '/dashboard',
       });
     }
 
@@ -801,6 +808,14 @@ export class HierarchyService {
   async submitIndividualTaskForApproval(taskId: string, staffId: string) {
     const task = await this.prisma.task.findUnique({
       where: { id: taskId, ...this.notDeleted() },
+      include: {
+        parentTask: {
+          select: {
+            ownerId: true,
+            parentTask: { select: { ownerId: true } },
+          },
+        },
+      },
     });
 
     if (!task) {
@@ -840,15 +855,27 @@ export class HierarchyService {
     // Log submission
     await this.logAudit(taskId, 'submitted', staffId, task.approvalStatus, 'pending');
 
-    // Notify owner
-    if (task.ownerId) {
+    // Notify owner / group leader
+    const recipients = new Set<string>();
+    if (task.ownerId) recipients.add(task.ownerId);
+    if (task.parentTask?.ownerId) recipients.add(task.parentTask.ownerId);
+    if (task.parentTask?.parentTask?.ownerId) {
+      recipients.add(task.parentTask.parentTask.ownerId);
+    }
+    recipients.delete(staffId);
+    if (recipients.size === 0 && task.ownerId) {
+      recipients.add(task.ownerId);
+    }
+
+    for (const recipientId of recipients) {
       this.sendNotification({
-        userId: task.ownerId,
+        userId: recipientId,
         triggerType: 'task_submitted',
-        title: 'Task Submitted for Approval',
-        message: `Task "${task.title}" has been submitted for your approval`,
+        title: 'Có công việc chờ phê duyệt',
+        message: `Công việc "${task.title}" đã hoàn thành và đang chờ bạn phê duyệt`,
         entityId: taskId,
         actorId: staffId,
+        link: '/dashboard',
       });
     }
 
@@ -1120,10 +1147,11 @@ export class HierarchyService {
         this.sendNotification({
           userId: child.assignedTo,
           triggerType: 'task_completed',
-          title: 'Task Completed',
-          message: `Task "${child.title}" has been marked as completed by the owner`,
+          title: 'Công việc đã hoàn tất',
+          message: `Công việc "${child.title}" đã được trưởng nhóm đánh dấu hoàn thành`,
           entityId: child.id,
           actorId: userId,
+          link: '/dashboard',
         });
       }
 
@@ -1315,10 +1343,28 @@ export class HierarchyService {
       throw new ForbiddenException('Only the project owner or assignee can update this task');
     }
     const { taskType, id, parentTaskId, ownerId, ...safeData } = data;
-    return this.prisma.task.update({
+    const updated = await this.prisma.task.update({
       where: { id: taskId },
       data: safeData,
     });
+
+    if (
+      typeof safeData.assignedTo === 'string' &&
+      safeData.assignedTo &&
+      safeData.assignedTo !== task.assignedTo
+    ) {
+      this.sendNotification({
+        userId: safeData.assignedTo,
+        triggerType: 'task_assigned',
+        title: 'Bạn được giao công việc mới',
+        message: `Bạn vừa được giao công việc: "${updated.title}"`,
+        entityId: updated.id,
+        actorId: userId,
+        link: '/dashboard',
+      });
+    }
+
+    return updated;
   }
 
   async deleteIndividualTask(taskId: string, userId: string) {

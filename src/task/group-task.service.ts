@@ -82,12 +82,48 @@ export class GroupTaskService {
     await this.groupAccess.assertGroupOwner(userId, groupId);
   }
 
+  private async sendTaskNotification(payload: {
+    userId: string;
+    triggerType: string;
+    title: string;
+    message: string;
+    entityId?: string;
+    actorId?: string;
+    link?: string;
+  }): Promise<void> {
+    try {
+      const res = await fetch(`${NOTIFICATION_SERVICE_URL}/notifications`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-internal-secret': this.internalSecret,
+        },
+        body: JSON.stringify({
+          userId: payload.userId,
+          triggerType: payload.triggerType,
+          recipientScope: 'individual',
+          title: payload.title,
+          message: payload.message,
+          entityType: 'task',
+          entityId: payload.entityId,
+          actorId: payload.actorId,
+          link: payload.link || '/dashboard',
+        }),
+      });
+      if (!res.ok) {
+        this.logger.warn(`Task notification send failed: ${res.status}`);
+      }
+    } catch (err) {
+      this.logger.warn(`Notification service unreachable: ${err}`);
+    }
+  }
+
   /**
    * Leader tạo task cho nhóm
    */
   async createGroupTask(leaderId: string, dto: CreateGroupTaskDto) {
     await this.verifyLeader(leaderId, dto.groupId);
-    return this.prisma.task.create({
+    const created = await this.prisma.task.create({
       data: {
         title: dto.title,
         description: dto.description ?? null,
@@ -103,6 +139,19 @@ export class GroupTaskService {
         requiresEvidence: dto.requiresEvidence ?? false,
       },
     });
+
+    if (dto.assignedTo) {
+      void this.sendTaskNotification({
+        userId: dto.assignedTo,
+        triggerType: 'task_assigned',
+        title: 'Bạn được giao công việc mới',
+        message: `Bạn vừa được giao công việc: "${created.title}"`,
+        entityId: created.id,
+        actorId: leaderId,
+      });
+    }
+
+    return created;
   }
 
   /**
@@ -165,7 +214,7 @@ export class GroupTaskService {
       throw new ForbiddenException('Chỉ leader mới có quyền gán task');
     }
 
-    return this.prisma.task.update({
+    const updated = await this.prisma.task.update({
       where: { id: taskId },
       data: {
         assignedTo: dto.assignedTo,
@@ -173,6 +222,19 @@ export class GroupTaskService {
         updatedBy: leaderId,
       },
     });
+
+    if (dto.assignedTo) {
+      void this.sendTaskNotification({
+        userId: dto.assignedTo,
+        triggerType: 'task_assigned',
+        title: 'Bạn được giao công việc mới',
+        message: `Bạn vừa được giao công việc: "${updated.title}"`,
+        entityId: updated.id,
+        actorId: leaderId,
+      });
+    }
+
+    return updated;
   }
 
   /**
@@ -249,10 +311,23 @@ export class GroupTaskService {
       updateData.approvalFeedback = null; // Clear previous feedback
     }
 
-    return this.prisma.task.update({
+    const updated = await this.prisma.task.update({
       where: { id: taskId },
       data: updateData,
     });
+
+    if (newStatus === 'done' && !isLeader && task.ownerId) {
+      void this.sendTaskNotification({
+        userId: task.ownerId,
+        triggerType: 'task_submitted',
+        title: 'Có công việc chờ phê duyệt',
+        message: `Công việc "${updated.title}" đã hoàn thành và đang chờ bạn phê duyệt`,
+        entityId: updated.id,
+        actorId: userId,
+      });
+    }
+
+    return updated;
   }
 
   /**
@@ -308,6 +383,21 @@ export class GroupTaskService {
         performedBy: leaderId,
       },
     });
+
+    if (task.assignedTo) {
+      void this.sendTaskNotification({
+        userId: task.assignedTo,
+        triggerType: isApprove ? 'task_approved' : 'task_rejected',
+        title: isApprove
+          ? 'Công việc đã được phê duyệt'
+          : 'Công việc cần chỉnh sửa lại',
+        message: isApprove
+          ? `Công việc "${task.title}" của bạn đã được phê duyệt`
+          : `Công việc "${task.title}" bị từ chối. Phản hồi: ${dto.feedback}`,
+        entityId: taskId,
+        actorId: leaderId,
+      });
+    }
 
     return updated;
   }
@@ -604,7 +694,10 @@ export class GroupTaskService {
         `${NOTIFICATION_SERVICE_URL}/notifications`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'x-internal-secret': this.internalSecret,
+          },
           body: JSON.stringify({
             userId: payload.userId,
             triggerType: 'task_assigned',
@@ -614,6 +707,7 @@ export class GroupTaskService {
             entityType: 'group',
             entityId: payload.groupId,
             actorId: payload.actorId,
+            link: '/dashboard',
           }),
         },
       );
@@ -647,7 +741,10 @@ export class GroupTaskService {
         `${NOTIFICATION_SERVICE_URL}/notifications`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'x-internal-secret': this.internalSecret,
+          },
           body: JSON.stringify({
             userId: payload.userId,
             triggerType: 'assignment_failed',
@@ -657,6 +754,7 @@ export class GroupTaskService {
             entityType: 'task',
             entityId: payload.failedTasks[0]?.taskId || null,
             actorId: null,
+            link: '/dashboard',
           }),
         },
       );

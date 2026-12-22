@@ -34,27 +34,46 @@ export class ProposalController {
 
   @Get('group/:groupId')
   @ApiOperation({ summary: 'Get proposals for a group' })
+  @ApiHeader({ name: 'x-user-id', required: true })
   @ApiQuery({ name: 'status', required: false })
   @ApiResponse({ status: 200, description: 'Proposals retrieved' })
   async getProposalsByGroup(
+    @Headers('x-user-id') userId: string | undefined,
     @Param('groupId') groupId: string,
     @Query('status') status?: string,
   ) {
-    return this.proposalService.getProposalsByGroup(groupId, status);
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.proposalService.getProposalsByGroup(userId, groupId, status);
   }
 
   @Get('user/:userId')
   @ApiOperation({ summary: 'Get proposals by user' })
+  @ApiHeader({ name: 'x-user-id', required: true })
   @ApiResponse({ status: 200, description: 'Proposals retrieved' })
-  async getProposalsByUser(@Param('userId') userId: string) {
-    return this.proposalService.getProposalsByUser(userId);
+  async getProposalsByUser(
+    @Headers('x-user-id') callerId: string | undefined,
+    @Param('userId') userId: string,
+  ) {
+    if (!callerId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.proposalService.getProposalsByUser(callerId, userId);
   }
 
   @Get(':id')
   @ApiOperation({ summary: 'Get proposal by ID' })
+  @ApiHeader({ name: 'x-user-id', required: true })
   @ApiResponse({ status: 200, description: 'Proposal retrieved' })
-  async getProposalById(@Param('id') proposalId: string) {
-    return this.proposalService.getProposalById(proposalId);
+  async getProposalById(
+    @Headers('x-user-id') userId: string | undefined,
+    @Param('id') proposalId: string,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.proposalService.getProposalById(userId, proposalId);
   }
 
   @Post(':id/review')

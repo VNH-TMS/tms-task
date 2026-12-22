@@ -39,12 +39,19 @@ export class HierarchyController {
     summary: 'List Group Tasks (Projects)',
     description: 'Get all top-level group tasks (projects) for a given group.',
   })
+  @ApiHeader({ name: 'x-user-id', required: true })
   @ApiResponse({ status: 200, description: 'Projects retrieved successfully' })
-  async listGroupTasks(@Query('groupId') groupId: string) {
+  async listGroupTasks(
+    @Headers('x-user-id') userId: string | undefined,
+    @Query('groupId') groupId: string,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
     if (!groupId) {
       return [];
     }
-    return this.hierarchyService.findProjectsByGroupId(groupId);
+    return this.hierarchyService.findProjectsByGroupId(groupId, userId);
   }
 
   /**
@@ -159,9 +166,16 @@ export class HierarchyController {
     summary: 'Get Subtasks',
     description: 'Get all subtasks (phases) for a group task',
   })
+  @ApiHeader({ name: 'x-user-id', required: true })
   @ApiResponse({ status: 200, description: 'Subtasks retrieved successfully' })
-  async getSubtasks(@Param('id') groupTaskId: string) {
-    return this.hierarchyService.getSubtasks(groupTaskId);
+  async getSubtasks(
+    @Headers('x-user-id') userId: string | undefined,
+    @Param('id') groupTaskId: string,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.hierarchyService.getSubtasks(groupTaskId, userId);
   }
 
   /**
@@ -173,9 +187,16 @@ export class HierarchyController {
     summary: 'Get Individual Tasks',
     description: 'Get all individual tasks for a subtask',
   })
+  @ApiHeader({ name: 'x-user-id', required: true })
   @ApiResponse({ status: 200, description: 'Individual tasks retrieved successfully' })
-  async getIndividualTasks(@Param('id') subtaskId: string) {
-    return this.hierarchyService.getIndividualTasks(subtaskId);
+  async getIndividualTasks(
+    @Headers('x-user-id') userId: string | undefined,
+    @Param('id') subtaskId: string,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.hierarchyService.getIndividualTasks(subtaskId, userId);
   }
 
   /**
@@ -435,8 +456,11 @@ export class HierarchyController {
   @ApiHeader({ name: 'x-user-id', required: true })
   getProjectMembers(
     @Param('id') id: string,
-    @Headers('x-user-id') userId: string,
+    @Headers('x-user-id') userId: string | undefined,
   ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
     return this.hierarchyService.getProjectMembers(id, userId);
   }
 
@@ -446,8 +470,11 @@ export class HierarchyController {
   addProjectMember(
     @Param('id') id: string,
     @Body() body: { userId: string },
-    @Headers('x-user-id') userId: string,
+    @Headers('x-user-id') userId: string | undefined,
   ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
     return this.hierarchyService.addProjectMember(id, body.userId, userId);
   }
 
@@ -468,8 +495,15 @@ export class HierarchyController {
 
   @Get('subtasks/:id')
   @ApiOperation({ summary: 'Get a single subtask by ID' })
-  async getSubtaskById(@Param('id') id: string) {
-    return this.hierarchyService.getSubtaskById(id);
+  @ApiHeader({ name: 'x-user-id', required: true })
+  async getSubtaskById(
+    @Headers('x-user-id') userId: string | undefined,
+    @Param('id') id: string,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.hierarchyService.getSubtaskById(id, userId);
   }
 
   @Patch('subtasks/:id')
@@ -505,8 +539,15 @@ export class HierarchyController {
 
   @Get('individual-tasks/:id')
   @ApiOperation({ summary: 'Get a single individual task by ID' })
-  async getIndividualTaskById(@Param('id') id: string) {
-    return this.hierarchyService.getIndividualTaskById(id);
+  @ApiHeader({ name: 'x-user-id', required: true })
+  async getIndividualTaskById(
+    @Headers('x-user-id') userId: string | undefined,
+    @Param('id') id: string,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.hierarchyService.getIndividualTaskById(id, userId);
   }
 
   @Patch('individual-tasks/:id')

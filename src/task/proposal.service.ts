@@ -6,6 +6,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { GroupAccessService } from './group-access.service.js';
 import { CreateProposalDto, ReviewProposalDto } from './dto/index.js';
 
 const NOTIFICATION_SERVICE_URL =
@@ -21,7 +22,10 @@ const NOTIFICATION_SERVICE_URL =
 export class ProposalService {
   private readonly logger = new Logger(ProposalService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly groupAccess: GroupAccessService,
+  ) {}
 
   // ============================================================
   // Notification Helper
@@ -64,6 +68,7 @@ export class ProposalService {
    * Create a new task proposal
    */
   async createProposal(dto: CreateProposalDto) {
+    await this.groupAccess.assertGroupMember(dto.proposedBy, dto.groupId);
     const proposal = await this.prisma.taskProposal.create({
       data: {
         groupId: dto.groupId,
@@ -105,7 +110,8 @@ export class ProposalService {
   /**
    * Get all proposals for a group
    */
-  async getProposalsByGroup(groupId: string, status?: string) {
+  async getProposalsByGroup(userId: string, groupId: string, status?: string) {
+    await this.groupAccess.assertGroupMember(userId, groupId);
     const where: any = { groupId };
     if (status) {
       where.status = status;
@@ -120,7 +126,10 @@ export class ProposalService {
   /**
    * Get proposals by a specific user
    */
-  async getProposalsByUser(userId: string) {
+  async getProposalsByUser(callerId: string, userId: string) {
+    if (callerId !== userId) {
+      throw new ForbiddenException('Cannot read proposals of another user');
+    }
     return this.prisma.taskProposal.findMany({
       where: { proposedBy: userId },
       orderBy: { createdAt: 'desc' },
@@ -130,7 +139,7 @@ export class ProposalService {
   /**
    * Get a single proposal by ID
    */
-  async getProposalById(proposalId: string) {
+  async getProposalById(userId: string, proposalId: string) {
     const proposal = await this.prisma.taskProposal.findUnique({
       where: { id: proposalId },
       include: { resultTask: true },
@@ -140,6 +149,7 @@ export class ProposalService {
       throw new NotFoundException('Proposal not found');
     }
 
+    await this.groupAccess.assertGroupMember(userId, proposal.groupId);
     return proposal;
   }
 
@@ -159,6 +169,8 @@ export class ProposalService {
     if (!proposal) {
       throw new NotFoundException('Proposal not found');
     }
+
+    await this.groupAccess.assertGroupOwner(dto.reviewedBy, proposal.groupId);
 
     if (proposal.status !== 'pending') {
       throw new BadRequestException('Proposal has already been reviewed');

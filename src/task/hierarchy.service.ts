@@ -6,11 +6,15 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { GroupAccessService } from './group-access.service.js';
 import {
   CreateSubtaskDto,
   CreateIndividualTaskDto,
   UploadEvidenceDto,
 } from './dto/index.js';
+
+const SAFE_EVIDENCE_URL_REGEX =
+  /^(?:https?:\/\/[^\s"'<>]+|data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+)$/i;
 
 const NOTIFICATION_SERVICE_URL =
   process.env.NOTIFICATION_SERVICE_URL || 'http://localhost:3004';
@@ -25,7 +29,10 @@ const NOTIFICATION_SERVICE_URL =
 export class HierarchyService {
   private readonly logger = new Logger(HierarchyService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly groupAccess: GroupAccessService,
+  ) {}
 
   // ============================================================
   // Notification Helper
@@ -102,7 +109,10 @@ export class HierarchyService {
    * Find all top-level group tasks (projects) for a given groupId
    * Returns them with their subtask children mapped to 'subtasks'
    */
-  async findProjectsByGroupId(groupId: string) {
+  async findProjectsByGroupId(groupId: string, userId?: string) {
+    if (userId) {
+      await this.groupAccess.assertGroupMember(userId, groupId);
+    }
     const projects = await this.prisma.task.findMany({
       where: {
         groupId,
@@ -135,6 +145,7 @@ export class HierarchyService {
     userId: string,
     description?: string,
   ) {
+    await this.groupAccess.assertGroupOwner(userId, groupId);
     const project = await this.prisma.task.create({
       data: {
         title,
@@ -170,6 +181,10 @@ export class HierarchyService {
 
     if (!groupTask) {
       throw new NotFoundException('Group task not found');
+    }
+
+    if (groupTask.groupId) {
+      await this.groupAccess.assertGroupMember(userId, groupTask.groupId);
     }
 
     if (groupTask.ownerId !== userId) {
@@ -316,6 +331,10 @@ export class HierarchyService {
       throw new NotFoundException('Group task not found');
     }
 
+    if (groupTask.groupId) {
+      await this.groupAccess.assertGroupMember(userId, groupTask.groupId);
+    }
+
     // Get all subtasks (excluding soft-deleted)
     const subtasks = await this.prisma.task.findMany({
       where: {
@@ -372,11 +391,18 @@ export class HierarchyService {
       throw new BadRequestException('This task does not require evidence');
     }
 
+    const trimmedUrl = (dto.evidenceUrl || '').trim();
+    if (!trimmedUrl || trimmedUrl.length > 10 * 1024 * 1024 || !SAFE_EVIDENCE_URL_REGEX.test(trimmedUrl)) {
+      throw new BadRequestException(
+        'Invalid evidenceUrl: only http(s) URLs or base64 image data URIs are allowed',
+      );
+    }
+
     // Update task with evidence URL
     const updatedTask = await this.prisma.task.update({
       where: { id: dto.taskId },
       data: {
-        evidenceUrl: dto.evidenceUrl,
+        evidenceUrl: trimmedUrl,
         updatedBy: userId,
       },
     });
@@ -428,7 +454,17 @@ export class HierarchyService {
   /**
    * Get all subtasks for a group task
    */
-  async getSubtasks(groupTaskId: string) {
+  async getSubtasks(groupTaskId: string, userId?: string) {
+    const groupTask = await this.prisma.task.findUnique({
+      where: { id: groupTaskId, ...this.notDeleted() },
+      select: { id: true, groupId: true },
+    });
+    if (!groupTask) {
+      throw new NotFoundException('Group task not found');
+    }
+    if (userId && groupTask.groupId) {
+      await this.groupAccess.assertGroupMember(userId, groupTask.groupId);
+    }
     return this.prisma.task.findMany({
       where: {
         parentTaskId: groupTaskId,
@@ -442,7 +478,18 @@ export class HierarchyService {
   /**
    * Get all individual tasks for a subtask
    */
-  async getIndividualTasks(subtaskId: string) {
+  async getIndividualTasks(subtaskId: string, userId?: string) {
+    const subtask = await this.prisma.task.findUnique({
+      where: { id: subtaskId, ...this.notDeleted() },
+      select: { id: true, groupId: true, parentTask: { select: { groupId: true } } },
+    });
+    if (!subtask) {
+      throw new NotFoundException('Subtask not found');
+    }
+    const groupId = subtask.groupId || subtask.parentTask?.groupId;
+    if (userId && groupId) {
+      await this.groupAccess.assertGroupMember(userId, groupId);
+    }
     return this.prisma.task.findMany({
       where: {
         parentTaskId: subtaskId,
@@ -1098,6 +1145,9 @@ export class HierarchyService {
     if (!projectTask) {
       throw new NotFoundException('Project not found');
     }
+    if (projectTask.groupId) {
+      await this.groupAccess.assertGroupMember(userId, projectTask.groupId);
+    }
     return this.prisma.projectMember.findMany({
       where: { projectId },
       orderBy: { createdAt: 'asc' },
@@ -1120,6 +1170,12 @@ export class HierarchyService {
     }
     if (projectTask.taskType !== 'group') {
       throw new BadRequestException('Task must be a group task (project)');
+    }
+    if (projectTask.ownerId !== addedBy) {
+      throw new ForbiddenException('Only the project owner can add members');
+    }
+    if (projectTask.groupId) {
+      await this.groupAccess.assertGroupMember(memberUserId, projectTask.groupId);
     }
     const existing = await this.prisma.projectMember.findFirst({
       where: { projectId, userId: memberUserId },
@@ -1165,20 +1221,26 @@ export class HierarchyService {
   // Single-item CRUD for Subtasks and Individual Tasks
   // ============================================================
 
-  async getSubtaskById(subtaskId: string) {
+  async getSubtaskById(subtaskId: string, userId?: string) {
     const subtask = await this.prisma.task.findUnique({
       where: { id: subtaskId, ...this.notDeleted() },
       include: {
         childTasks: { where: { ...this.notDeleted() } },
+        parentTask: { select: { groupId: true } },
       },
     });
     if (!subtask || subtask.taskType !== 'subtask') {
       throw new NotFoundException('Subtask not found');
     }
+    const groupId = subtask.groupId || subtask.parentTask?.groupId;
+    if (userId && groupId) {
+      await this.groupAccess.assertGroupMember(userId, groupId);
+    }
+    const { parentTask: _parentTask, ...rest } = subtask;
     const members = await this.prisma.subtaskMember.findMany({
       where: { subtaskId },
     });
-    return { ...subtask, subtaskMembers: members };
+    return { ...rest, subtaskMembers: members };
   }
 
   async updateSubtask(subtaskId: string, data: Record<string, any>, userId: string) {
@@ -1217,14 +1279,27 @@ export class HierarchyService {
     return { message: 'Subtask deleted successfully' };
   }
 
-  async getIndividualTaskById(taskId: string) {
+  async getIndividualTaskById(taskId: string, userId?: string) {
     const task = await this.prisma.task.findUnique({
       where: { id: taskId, ...this.notDeleted() },
+      include: {
+        parentTask: {
+          select: { groupId: true, parentTask: { select: { groupId: true } } },
+        },
+      },
     });
     if (!task || task.taskType !== 'individual') {
       throw new NotFoundException('Individual task not found');
     }
-    return task;
+    const groupId =
+      task.groupId ||
+      task.parentTask?.groupId ||
+      task.parentTask?.parentTask?.groupId;
+    if (userId && groupId) {
+      await this.groupAccess.assertGroupMember(userId, groupId);
+    }
+    const { parentTask: _parentTask, ...rest } = task;
+    return rest;
   }
 
   async updateIndividualTask(taskId: string, data: Record<string, any>, userId: string) {

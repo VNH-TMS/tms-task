@@ -8,6 +8,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { KeycloakService } from '../keycloak/keycloak.service.js';
+import { GroupAccessService } from './group-access.service.js';
 import {
   CreateGroupTaskDto,
   AssignGroupTaskDto,
@@ -53,10 +54,12 @@ export class GroupTaskService {
   private readonly logger = new Logger(GroupTaskService.name);
   private readonly groupServiceUrl: string;
   private readonly internalSecret: string;
+  private isReconciling = false;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly keycloakService: KeycloakService,
+    private readonly groupAccess: GroupAccessService,
   ) {
     // Load tms-group service URL from env
     this.groupServiceUrl =
@@ -76,16 +79,14 @@ export class GroupTaskService {
    * For V1: we trust the x-user-id header and check task ownership
    */
   private async verifyLeader(userId: string, groupId: string): Promise<void> {
-    // Check if user has any task with owner role in this group
-    // Since we store ownerId on tasks, leader = the one who creates tasks
-    // For cross-service: we trust the frontend to validate group membership
-    // In production, this would call tms-group API
+    await this.groupAccess.assertGroupOwner(userId, groupId);
   }
 
   /**
    * Leader tạo task cho nhóm
    */
   async createGroupTask(leaderId: string, dto: CreateGroupTaskDto) {
+    await this.verifyLeader(leaderId, dto.groupId);
     return this.prisma.task.create({
       data: {
         title: dto.title,
@@ -109,6 +110,7 @@ export class GroupTaskService {
    * Leader và Staff đều thấy tất cả tasks
    */
   async findGroupTasks(userId: string, groupId: string) {
+    await this.groupAccess.assertGroupMember(userId, groupId);
     const tasks = await this.prisma.task.findMany({
       where: {
         groupId,
@@ -129,7 +131,7 @@ export class GroupTaskService {
   /**
    * Lấy chi tiết 1 group task
    */
-  async findOneGroupTask(taskId: string) {
+  async findOneGroupTask(taskId: string, userId?: string) {
     const task = await this.prisma.task.findUnique({
       where: { id: taskId },
     });
@@ -140,6 +142,10 @@ export class GroupTaskService {
 
     if (task.context !== 'group') {
       throw new BadRequestException('Task này không phải group task');
+    }
+
+    if (userId && task.groupId) {
+      await this.groupAccess.assertGroupMember(userId, task.groupId);
     }
 
     return task;
@@ -513,17 +519,23 @@ export class GroupTaskService {
     groupId: string,
     inviteeUserId: string,
     inviterUserId: string,
+    inviteeUsername?: string,
   ): Promise<string | null> {
-    const url = `${GROUP_SERVICE_URL}/groups/${groupId}/invitations`;
+    const url = `${this.groupServiceUrl}/api/v1/groups/${encodeURIComponent(groupId)}/invitations`;
     try {
       const res = await fetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-user-id': inviterUserId,
+          'x-user-name': 'leader',
+          ...(this.internalSecret
+            ? { 'x-internal-secret': this.internalSecret }
+            : {}),
         },
         body: JSON.stringify({
-          inviteeUserId,
+          inviteeId: inviteeUserId,
+          inviteeName: inviteeUsername || inviteeUserId,
           message: 'Tự động mời vào nhóm từ Excel import',
         }),
       });
@@ -537,7 +549,7 @@ export class GroupTaskService {
       }
 
       const data = await res.json();
-      return data.id || null;
+      return data?.data?.id || data?.id || null;
     } catch (err) {
       this.logger.error(`tms-group unreachable when creating invitation: ${err}`);
       return null;
@@ -1459,6 +1471,7 @@ export class GroupTaskService {
           inv.groupId,
           inv.staffUserId,
           userId,
+          inv.staffUsername,
         );
 
         if (invitationId) {
@@ -1678,6 +1691,11 @@ export class GroupTaskService {
    */
   @Cron('0 */15 * * * *') // Every 15 minutes
   async reconcilePendingAssignments() {
+    if (this.isReconciling) {
+      this.logger.warn('Reconciliation already in progress — skipping overlapping run');
+      return;
+    }
+    this.isReconciling = true;
     this.logger.log('Starting reconciliation of pending_assignment tasks...');
 
     try {
@@ -1691,6 +1709,7 @@ export class GroupTaskService {
           id: true,
           invitationId: true,
           groupId: true,
+          ownerId: true,
           assignedTo: true,
           title: true,
         },
@@ -1733,7 +1752,8 @@ export class GroupTaskService {
       for (const [groupId, tasks] of tasksByGroup) {
         try {
           // Get all invitations for this group from tms-group API
-          const invitations = await this.getGroupInvitations(groupId);
+          const ownerId = tasks[0]?.ownerId || '';
+          const invitations = await this.getGroupInvitations(groupId, ownerId);
 
           if (!invitations || invitations.length === 0) {
             this.logger.warn(`No invitations found for group ${groupId}`);
@@ -1839,6 +1859,8 @@ export class GroupTaskService {
       );
     } catch (err) {
       this.logger.error('Reconciliation job failed', err);
+    } finally {
+      this.isReconciling = false;
     }
   }
 
@@ -1848,13 +1870,17 @@ export class GroupTaskService {
    */
   private async getGroupInvitations(
     groupId: string,
+    ownerId?: string,
   ): Promise<Array<{ id: string; status: string }>> {
-    const apiUrl = `${this.groupServiceUrl}/groups/${groupId}/invitations`;
+    const apiUrl = `${this.groupServiceUrl}/api/v1/groups/${encodeURIComponent(groupId)}/invitations`;
 
     try {
       const res = await fetch(apiUrl, {
         headers: {
-          'x-internal-secret': this.internalSecret,
+          ...(ownerId ? { 'x-user-id': ownerId } : {}),
+          ...(this.internalSecret
+            ? { 'x-internal-secret': this.internalSecret }
+            : {}),
         },
       });
 
@@ -1865,7 +1891,8 @@ export class GroupTaskService {
         return [];
       }
 
-      const invitations = await res.json();
+      const payload = await res.json();
+      const invitations = Array.isArray(payload) ? payload : payload?.data;
 
       if (!Array.isArray(invitations)) {
         this.logger.warn(

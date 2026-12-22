@@ -190,9 +190,10 @@ export class GroupTaskController {
   @ApiOperation({ summary: 'Xem chi tiết group task' })
   @ApiParam({ name: 'id', description: 'Task ID (UUID)' })
   async findOne(
+    @Headers('x-user-id') uid: string | undefined,
     @Param('id', new ParseUUIDPipe()) id: string,
   ) {
-    return this.groupTaskService.findOneGroupTask(id);
+    return this.groupTaskService.findOneGroupTask(id, this.getUserId(uid));
   }
 
   @Patch(':id')

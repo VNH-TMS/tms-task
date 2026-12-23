@@ -174,12 +174,18 @@ export class GroupTaskController {
   async importTasks(
     @Headers('x-user-id') uid: string | undefined,
     @Query('currentGroupId') currentGroupId: string | undefined,
+    @Query('allowCrossGroup') allowCrossGroup: string | undefined,
     @UploadedFile() file: UploadedFileType,
   ) {
     const userId = this.getUserId(uid);
     this.validateGroupId(currentGroupId);
     this.validateImportFile(file);
-    return this.groupTaskService.bulkImportGroupTasks(userId, currentGroupId!, file.buffer);
+    return this.groupTaskService.bulkImportGroupTasks(
+      userId,
+      currentGroupId!,
+      file.buffer,
+      allowCrossGroup === 'true',
+    );
   }
 
   // ============================================================
@@ -260,7 +266,8 @@ export class GroupTaskController {
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       'application/vnd.ms-excel',
     ];
-    if (!validMimes.includes(file.mimetype)) {
+    const hasValidExt = /\.(xlsx|xls)$/i.test(file.originalname || '');
+    if (!validMimes.includes(file.mimetype) && !hasValidExt) {
       throw new BadRequestException(
         'Chỉ chấp nhận file Excel (.xlsx hoặc .xls)',
       );

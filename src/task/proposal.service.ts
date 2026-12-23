@@ -103,7 +103,7 @@ export class ProposalService {
         entityType: 'task_proposal',
         entityId: proposal.id,
         actorId: dto.proposedBy,
-        link: `/dashboard/proposals`,
+        link: `/dashboard/groups/${dto.groupId}`,
       });
     }
 
@@ -202,7 +202,7 @@ export class ProposalService {
         entityType: 'task_proposal',
         entityId: proposalId,
         actorId: dto.reviewedBy,
-        link: `/dashboard/proposals`,
+        link: `/dashboard/groups/${proposal.groupId}`,
       });
 
       return updated;

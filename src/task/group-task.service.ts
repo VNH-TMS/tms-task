@@ -148,6 +148,9 @@ export class GroupTaskService {
         message: `Bạn vừa được giao công việc: "${created.title}"`,
         entityId: created.id,
         actorId: leaderId,
+        link: created.groupId
+          ? `/dashboard/groups/${created.groupId}?projectId=${created.id}`
+          : '/dashboard',
       });
     }
 
@@ -231,6 +234,9 @@ export class GroupTaskService {
         message: `Bạn vừa được giao công việc: "${updated.title}"`,
         entityId: updated.id,
         actorId: leaderId,
+        link: updated.groupId
+          ? `/dashboard/groups/${updated.groupId}?projectId=${updated.id}`
+          : '/dashboard',
       });
     }
 
@@ -324,6 +330,9 @@ export class GroupTaskService {
         message: `Công việc "${updated.title}" đã hoàn thành và đang chờ bạn phê duyệt`,
         entityId: updated.id,
         actorId: userId,
+        link: updated.groupId
+          ? `/dashboard/groups/${updated.groupId}?projectId=${updated.id}`
+          : '/dashboard',
       });
     }
 
@@ -396,6 +405,9 @@ export class GroupTaskService {
           : `Công việc "${task.title}" bị từ chối. Phản hồi: ${dto.feedback}`,
         entityId: taskId,
         actorId: leaderId,
+        link: task.groupId
+          ? `/dashboard/groups/${task.groupId}?projectId=${task.id}`
+          : '/dashboard',
       });
     }
 
@@ -440,6 +452,9 @@ export class GroupTaskService {
         headers: {
           'Content-Type': 'application/json',
           'x-user-id': userId,
+          ...(this.internalSecret
+            ? { 'x-internal-secret': this.internalSecret }
+            : {}),
         },
       });
 
@@ -659,6 +674,9 @@ export class GroupTaskService {
         headers: {
           'Content-Type': 'application/json',
           'x-user-id': userId,
+          ...(this.internalSecret
+            ? { 'x-internal-secret': this.internalSecret }
+            : {}),
         },
       });
       if (!res.ok) {
@@ -688,8 +706,22 @@ export class GroupTaskService {
     taskCount: number;
     groupId: string;
     actorId: string;
+    projectId?: string;
+    subtaskId?: string;
+    taskId?: string;
   }): Promise<void> {
     try {
+      const params = new URLSearchParams();
+      if (payload.projectId) params.set('projectId', payload.projectId);
+      if (payload.taskCount === 1 && payload.subtaskId) {
+        params.set('subtaskId', payload.subtaskId);
+      }
+      if (payload.taskCount === 1 && payload.taskId) {
+        params.set('taskId', payload.taskId);
+      }
+      const qs = params.toString();
+      const deepLink = `/dashboard/groups/${payload.groupId}${qs ? `?${qs}` : ''}`;
+
       const res = await fetch(
         `${NOTIFICATION_SERVICE_URL}/notifications`,
         {
@@ -702,12 +734,12 @@ export class GroupTaskService {
             userId: payload.userId,
             triggerType: 'task_assigned',
             recipientScope: 'individual',
-            title: 'Được giao task mới từ import',
-            message: `Bạn được giao ${payload.taskCount} task mới từ import Excel`,
+            title: 'Bạn được giao công việc mới từ Import Excel',
+            message: `Bạn vừa được giao ${payload.taskCount} công việc mới từ file Excel`,
             entityType: 'group',
             entityId: payload.groupId,
             actorId: payload.actorId,
-            link: '/dashboard',
+            link: deepLink,
           }),
         },
       );
@@ -725,6 +757,7 @@ export class GroupTaskService {
    */
   private async sendAssignmentFailedNotification(payload: {
     userId: string;
+    groupId?: string | null;
     failedTasks: Array<{
       taskId: string;
       taskTitle: string;
@@ -733,8 +766,10 @@ export class GroupTaskService {
     }>;
   }): Promise<void> {
     try {
+      const reasonVi = (r: string) =>
+        r === 'rejected' ? 'đã từ chối lời mời' : r === 'expired' ? 'lời mời hết hạn' : r;
       const taskList = payload.failedTasks
-        .map((t) => `"${t.taskTitle}" (${t.staffUsername} - ${t.reason})`)
+        .map((t) => `"${t.taskTitle}" (${t.staffUsername} - ${reasonVi(t.reason)})`)
         .join(', ');
 
       const res = await fetch(
@@ -749,12 +784,12 @@ export class GroupTaskService {
             userId: payload.userId,
             triggerType: 'assignment_failed',
             recipientScope: 'individual',
-            title: 'Task assignment thất bại',
-            message: `${payload.failedTasks.length} task không thể giao do invitation bị từ chối/hết hạn: ${taskList}`,
+            title: 'Giao công việc tự động thất bại',
+            message: `${payload.failedTasks.length} công việc không thể giao do lời mời bị từ chối hoặc hết hạn: ${taskList}`,
             entityType: 'task',
             entityId: payload.failedTasks[0]?.taskId || null,
             actorId: null,
-            link: '/dashboard',
+            link: payload.groupId ? `/dashboard/groups/${payload.groupId}` : '/dashboard',
           }),
         },
       );
@@ -1285,10 +1320,17 @@ export class GroupTaskService {
     userId: string,
     currentGroupId: string,
     fileBuffer: Buffer,
+    allowCrossGroup = false,
   ): Promise<BulkImportResultDto> {
     // Call shared validation (independent of preview)
-    const { validRows, errors, staffNeedingInvitation, newProjectsMap } =
+    const { validRows: rawValidRows, errors, staffNeedingInvitation, newProjectsMap } =
       await this.validateAndPrepareImport(userId, currentGroupId, fileBuffer);
+
+    const validRows = allowCrossGroup
+      ? rawValidRows
+      : rawValidRows.filter(
+          (vr) => vr.isNewProject || vr.groupId === currentGroupId,
+        );
 
     // Parse Excel to get totalRows count
     const { rows, errors: parseErrors } =
@@ -1379,7 +1421,14 @@ export class GroupTaskService {
     // Track notifications per (assigneeId, groupId) pair
     const notificationMap = new Map<
       string,
-      { assigneeId: string; groupId: string; taskCount: number }
+      {
+        assigneeId: string;
+        groupId: string;
+        taskCount: number;
+        firstProjectId?: string;
+        firstSubtaskId?: string;
+        firstTaskId?: string;
+      }
     >();
 
     // Track max orderIndex per projectId for Subtasks
@@ -1489,7 +1538,7 @@ export class GroupTaskService {
               parentTaskId: parent.taskChungId, // Parent = Task chung (subtask)
               createdBy: userId,
               executionStatus: executionStatus,
-              approvalStatus: 'pending',
+              approvalStatus: null,
               requiresEvidence: row.requiresEvidence ?? false,
               importBatchId: importBatchId,
               invitationId: null,
@@ -1506,6 +1555,9 @@ export class GroupTaskService {
               assigneeId: staffUserId!,
               groupId: parent.groupId,
               taskCount: 1,
+              firstProjectId: projectId,
+              firstSubtaskId: parent.taskChungId,
+              firstTaskId: individualTask.id,
             });
           } else {
             notificationMap.get(notifKey)!.taskCount++;
@@ -1606,6 +1658,9 @@ export class GroupTaskService {
           taskCount: notif.taskCount,
           groupId: notif.groupId,
           actorId: userId,
+          projectId: notif.firstProjectId,
+          subtaskId: notif.firstSubtaskId,
+          taskId: notif.firstTaskId,
         }).catch((err) =>
           this.logger.warn(
             `Notification failed for ${notif.assigneeId}: ${err}`,
@@ -1656,9 +1711,10 @@ export class GroupTaskService {
     const guideContent = [
       '📖 HƯỚNG DẪN IMPORT TASKS',
       '',
-      '1. Dự án phải tồn tại sẵn trong hệ thống TRƯỚC KHI import',
-      '   - Import KHÔNG tự tạo dự án mới',
-      '   - Tên dự án (cột A) phải khớp CHÍNH XÁC với tên trong hệ thống',
+      '1. Dự án (Cột A — Tên dự án):',
+      '   - Nếu nhập tên dự án đã có: hệ thống tự thêm Task vào dự án đó',
+      '   - Nếu nhập tên dự án mới: hệ thống tự động tạo dự án mới ngay trong nhóm hiện tại',
+      '   - Nếu trùng tên dự án ở nhiều nhóm, ghi rõ theo cú pháp "TênNhóm::TênDựÁn"',
       '',
       '2. Cấu trúc 3-tier hierarchy:',
       '   - Cột B (Task chung): Task cấp 2 - Subtask (shared task)',
@@ -1762,7 +1818,7 @@ export class GroupTaskService {
     noteRow1.font = { bold: true, color: { argb: 'FFDC2626' } };
 
     const noteRow2 = sheet.addRow({
-      projectName: '⚠️ LƯU Ý: Dự án phải tồn tại sẵn trong hệ thống. Import không tự tạo dự án.',
+      projectName: '⚠️ LƯU Ý: Nếu tên dự án chưa tồn tại, hệ thống sẽ tự động tạo dự án mới trong nhóm hiện tại.',
     });
     noteRow2.font = { bold: true, color: { argb: 'FFEA580C' } }; // Orange warning
 
@@ -1843,7 +1899,10 @@ export class GroupTaskService {
       // Track failed tasks for batch notification to leaders
       const failedTasksByOwner = new Map<
         string,
-        Array<{ taskId: string; taskTitle: string; staffUsername: string; reason: string }>
+        {
+          groupId?: string | null;
+          items: Array<{ taskId: string; taskTitle: string; staffUsername: string; reason: string }>;
+        }
       >();
 
       // Process each group
@@ -1917,9 +1976,9 @@ export class GroupTaskService {
               const ownerId = updatedTask.ownerId;
               if (ownerId) {
                 if (!failedTasksByOwner.has(ownerId)) {
-                  failedTasksByOwner.set(ownerId, []);
+                  failedTasksByOwner.set(ownerId, { groupId, items: [] });
                 }
-                failedTasksByOwner.get(ownerId)!.push({
+                failedTasksByOwner.get(ownerId)!.items.push({
                   taskId: updatedTask.id,
                   taskTitle: updatedTask.title,
                   staffUsername: updatedTask.assignedTo || 'unknown',
@@ -1936,14 +1995,15 @@ export class GroupTaskService {
       }
 
       // Send batch notifications to leaders about failed assignments
-      for (const [ownerId, failedTasks] of failedTasksByOwner) {
+      for (const [ownerId, failedEntry] of failedTasksByOwner) {
         try {
           await this.sendAssignmentFailedNotification({
             userId: ownerId,
-            failedTasks,
+            groupId: failedEntry.groupId,
+            failedTasks: failedEntry.items,
           });
           this.logger.log(
-            `Sent assignment_failed notification to owner ${ownerId} for ${failedTasks.length} tasks`,
+            `Sent assignment_failed notification to owner ${ownerId} for ${failedEntry.items.length} tasks`,
           );
         } catch (err) {
           this.logger.warn(

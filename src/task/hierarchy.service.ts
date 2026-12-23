@@ -34,6 +34,23 @@ export class HierarchyService {
     private readonly groupAccess: GroupAccessService,
   ) {}
 
+  private buildGroupTaskLink(
+    groupId?: string | null,
+    opts?: {
+      projectId?: string | null;
+      subtaskId?: string | null;
+      taskId?: string | null;
+    },
+  ): string {
+    if (!groupId) return '/dashboard';
+    const params = new URLSearchParams();
+    if (opts?.projectId) params.set('projectId', opts.projectId);
+    if (opts?.subtaskId) params.set('subtaskId', opts.subtaskId);
+    if (opts?.taskId) params.set('taskId', opts.taskId);
+    const qs = params.toString();
+    return `/dashboard/groups/${groupId}${qs ? `?${qs}` : ''}`;
+  }
+
   // ============================================================
   // Notification Helper
   // ============================================================
@@ -316,7 +333,14 @@ export class HierarchyService {
         message: `Bạn vừa được giao công việc: "${dto.title}"`,
         entityId: individualTask.id,
         actorId: userId,
-        link: '/dashboard',
+        link: this.buildGroupTaskLink(
+          subtask.groupId || subtask.parentTask?.groupId,
+          {
+            projectId: subtask.parentTaskId,
+            subtaskId: subtask.id,
+            taskId: individualTask.id,
+          },
+        ),
       });
     }
 
@@ -561,7 +585,10 @@ export class HierarchyService {
       message: `Bạn đã được thêm vào hạng mục: "${subtask.title}"`,
       entityId: subtaskId,
       actorId: addedBy,
-      link: '/dashboard',
+      link: this.buildGroupTaskLink(subtask.groupId, {
+        projectId: subtask.parentTaskId,
+        subtaskId: subtask.id,
+      }),
     });
 
     return member;
@@ -703,7 +730,14 @@ export class HierarchyService {
         message: `Công việc "${task.title}" của bạn đã được phê duyệt`,
         entityId: taskId,
         actorId: reviewerId,
-        link: '/dashboard',
+        link: this.buildGroupTaskLink(
+          task.groupId || task.parentTask?.groupId,
+          {
+            projectId: task.parentTask?.parentTaskId,
+            subtaskId: task.parentTaskId,
+            taskId,
+          },
+        ),
       });
     }
 
@@ -794,7 +828,14 @@ export class HierarchyService {
         message: `Công việc "${task.title}" bị từ chối. Phản hồi: ${feedback}`,
         entityId: taskId,
         actorId: reviewerId,
-        link: '/dashboard',
+        link: this.buildGroupTaskLink(
+          task.groupId || task.parentTask?.groupId,
+          {
+            projectId: task.parentTask?.parentTaskId,
+            subtaskId: task.parentTaskId,
+            taskId,
+          },
+        ),
       });
     }
 
@@ -811,8 +852,11 @@ export class HierarchyService {
       include: {
         parentTask: {
           select: {
+            id: true,
+            groupId: true,
             ownerId: true,
-            parentTask: { select: { ownerId: true } },
+            parentTaskId: true,
+            parentTask: { select: { id: true, groupId: true, ownerId: true } },
           },
         },
       },
@@ -867,6 +911,18 @@ export class HierarchyService {
       recipients.add(task.ownerId);
     }
 
+    const targetGroupId =
+      task.groupId ||
+      task.parentTask?.groupId ||
+      task.parentTask?.parentTask?.groupId;
+    const targetProjectId =
+      task.parentTask?.parentTaskId || task.parentTask?.parentTask?.id;
+    const deepLink = this.buildGroupTaskLink(targetGroupId, {
+      projectId: targetProjectId,
+      subtaskId: task.parentTaskId,
+      taskId,
+    });
+
     for (const recipientId of recipients) {
       this.sendNotification({
         userId: recipientId,
@@ -875,7 +931,7 @@ export class HierarchyService {
         message: `Công việc "${task.title}" đã hoàn thành và đang chờ bạn phê duyệt`,
         entityId: taskId,
         actorId: staffId,
-        link: '/dashboard',
+        link: deepLink,
       });
     }
 
@@ -1107,12 +1163,18 @@ export class HierarchyService {
     );
 
     // Cascade to children
-    await this.cascadeCompleteChildren(taskId, userId);
+    const rootProjectId =
+      task.taskType === 'group' ? task.id : task.parentTaskId;
+    await this.cascadeCompleteChildren(taskId, userId, rootProjectId);
 
     return { message: 'Task and all children marked as done' };
   }
 
-  private async cascadeCompleteChildren(parentId: string, userId: string) {
+  private async cascadeCompleteChildren(
+    parentId: string,
+    userId: string,
+    projectId?: string | null,
+  ) {
     const children = await this.prisma.task.findMany({
       where: { parentTaskId: parentId, ...this.notDeleted() },
     });
@@ -1151,11 +1213,16 @@ export class HierarchyService {
           message: `Công việc "${child.title}" đã được trưởng nhóm đánh dấu hoàn thành`,
           entityId: child.id,
           actorId: userId,
-          link: '/dashboard',
+          link: this.buildGroupTaskLink(child.groupId, {
+            projectId,
+            subtaskId:
+              child.taskType === 'individual' ? child.parentTaskId : child.id,
+            taskId: child.taskType === 'individual' ? child.id : null,
+          }),
         });
       }
 
-      await this.cascadeCompleteChildren(child.id, userId);
+      await this.cascadeCompleteChildren(child.id, userId, projectId);
     }
   }
 
@@ -1312,7 +1379,12 @@ export class HierarchyService {
       where: { id: taskId, ...this.notDeleted() },
       include: {
         parentTask: {
-          select: { groupId: true, parentTask: { select: { groupId: true } } },
+          select: {
+            id: true,
+            groupId: true,
+            parentTaskId: true,
+            parentTask: { select: { id: true, groupId: true } },
+          },
         },
       },
     });
@@ -1322,12 +1394,17 @@ export class HierarchyService {
     const groupId =
       task.groupId ||
       task.parentTask?.groupId ||
-      task.parentTask?.parentTask?.groupId;
+      task.parentTask?.parentTask?.groupId ||
+      null;
+    const projectId =
+      task.parentTask?.parentTaskId ||
+      task.parentTask?.parentTask?.id ||
+      null;
     if (userId && groupId) {
       await this.groupAccess.assertGroupMember(userId, groupId);
     }
     const { parentTask: _parentTask, ...rest } = task;
-    return rest;
+    return { ...rest, groupId, projectId };
   }
 
   async updateIndividualTask(taskId: string, data: Record<string, any>, userId: string) {
@@ -1360,7 +1437,14 @@ export class HierarchyService {
         message: `Bạn vừa được giao công việc: "${updated.title}"`,
         entityId: updated.id,
         actorId: userId,
-        link: '/dashboard',
+        link: this.buildGroupTaskLink(
+          task.groupId || task.parentTask?.groupId || groupTask?.groupId,
+          {
+            projectId: groupTask?.id,
+            subtaskId: task.parentTaskId,
+            taskId: updated.id,
+          },
+        ),
       });
     }
 

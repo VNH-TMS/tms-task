@@ -221,13 +221,28 @@ export class GroupTaskService {
       throw new ForbiddenException('Chỉ leader mới có quyền gán task');
     }
 
-    const updated = await this.prisma.task.update({
-      where: { id: taskId },
-      data: {
-        assignedTo: dto.assignedTo,
-        approvalStatus: 'pending',
-        updatedBy: leaderId,
-      },
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const saved = await tx.task.update({
+        where: { id: taskId },
+        data: {
+          assignedTo: dto.assignedTo,
+          approvalStatus: 'pending',
+          updatedBy: leaderId,
+        },
+      });
+
+      if (dto.assignedTo) {
+        await tx.unassignedTask.updateMany({
+          where: { taskId, reassignedTo: null },
+          data: {
+            reassignedTo: dto.assignedTo,
+            reassignedAt: new Date(),
+            reassignedBy: leaderId,
+          },
+        });
+      }
+
+      return saved;
     });
 
     if (dto.assignedTo) {

@@ -524,6 +524,19 @@ export class HierarchyService {
         taskType: 'individual',
         ...this.notDeleted(),
       },
+      include: {
+        unassignedEntries: {
+          where: { reassignedTo: null },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: {
+            id: true,
+            reason: true,
+            previousAssigneeId: true,
+            createdAt: true,
+          },
+        },
+      },
       orderBy: { createdAt: 'asc' },
     });
   }
@@ -1416,14 +1429,82 @@ export class HierarchyService {
       throw new NotFoundException('Individual task not found');
     }
     const groupTask = task.parentTask?.parentTask;
-    if (groupTask?.ownerId !== userId && task.assignedTo !== userId) {
+    const isOwner = groupTask?.ownerId === userId || task.ownerId === userId;
+    if (!isOwner && task.assignedTo !== userId) {
       throw new ForbiddenException('Only the project owner or assignee can update this task');
     }
+
     const { taskType, id, parentTaskId, ownerId, ...safeData } = data;
-    const updated = await this.prisma.task.update({
-      where: { id: taskId },
-      data: safeData,
+    const resolvedGroupId =
+      task.groupId || task.parentTask?.groupId || groupTask?.groupId || null;
+
+    if ('assignedTo' in safeData && safeData.assignedTo !== task.assignedTo) {
+      if (!isOwner) {
+        throw new ForbiddenException('Chỉ trưởng nhóm mới có quyền phân công hoặc giao lại công việc');
+      }
+      if (typeof safeData.assignedTo === 'string' && safeData.assignedTo.trim()) {
+        safeData.assignedTo = safeData.assignedTo.trim();
+        if (resolvedGroupId) {
+          await this.groupAccess.assertGroupMember(safeData.assignedTo, resolvedGroupId);
+        }
+        // Reset status cleanly when handing over an unassigned / failed / pending task to Staff B
+        if (
+          !task.assignedTo ||
+          task.executionStatus === 'pending_assignment' ||
+          task.executionStatus === 'assignment_failed'
+        ) {
+          safeData.executionStatus = 'todo';
+          safeData.approvalStatus = null;
+          safeData.invitationId = null;
+        }
+      } else {
+        safeData.assignedTo = null;
+        safeData.executionStatus = 'todo';
+        safeData.approvalStatus = null;
+      }
+    }
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const saved = await tx.task.update({
+        where: { id: taskId },
+        data: { ...safeData, updatedBy: userId },
+      });
+
+      if (
+        typeof safeData.assignedTo === 'string' &&
+        safeData.assignedTo &&
+        safeData.assignedTo !== task.assignedTo
+      ) {
+        await tx.unassignedTask.updateMany({
+          where: { taskId, reassignedTo: null },
+          data: {
+            reassignedTo: safeData.assignedTo,
+            reassignedAt: new Date(),
+            reassignedBy: userId,
+          },
+        });
+      } else if (
+        'assignedTo' in safeData &&
+        safeData.assignedTo === null &&
+        task.assignedTo &&
+        resolvedGroupId
+      ) {
+        await tx.unassignedTask.create({
+          data: {
+            taskId,
+            groupId: resolvedGroupId,
+            reason: 'staff_removed',
+            previousAssigneeId: task.assignedTo,
+          },
+        });
+      }
+
+      return saved;
     });
+
+    if (task.parentTaskId) {
+      await this.updateSubtaskStatus(task.parentTaskId).catch(() => undefined);
+    }
 
     if (
       typeof safeData.assignedTo === 'string' &&
@@ -1434,17 +1515,14 @@ export class HierarchyService {
         userId: safeData.assignedTo,
         triggerType: 'task_assigned',
         title: 'Bạn được giao công việc mới',
-        message: `Bạn vừa được giao công việc: "${updated.title}"`,
+        message: `Bạn vừa được bàn giao công việc: "${updated.title}"`,
         entityId: updated.id,
         actorId: userId,
-        link: this.buildGroupTaskLink(
-          task.groupId || task.parentTask?.groupId || groupTask?.groupId,
-          {
-            projectId: groupTask?.id,
-            subtaskId: task.parentTaskId,
-            taskId: updated.id,
-          },
-        ),
+        link: this.buildGroupTaskLink(resolvedGroupId, {
+          projectId: groupTask?.id,
+          subtaskId: task.parentTaskId,
+          taskId: updated.id,
+        }),
       });
     }
 

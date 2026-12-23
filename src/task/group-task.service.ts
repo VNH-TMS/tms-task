@@ -22,7 +22,7 @@ import {
   NewProjectInfo,
   ExistingProjectInfo,
 } from './dto/index.js';
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { Cron, CronExpression } from '@nestjs/schedule';
 
 // Valid state transitions for group tasks
@@ -55,6 +55,10 @@ export class GroupTaskService {
   private readonly groupServiceUrl: string;
   private readonly internalSecret: string;
   private isReconciling = false;
+  private readonly recentImports = new Map<
+    string,
+    { expiresAt: number; promise: Promise<BulkImportResultDto> }
+  >();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -1322,8 +1326,49 @@ export class GroupTaskService {
     fileBuffer: Buffer,
     allowCrossGroup = false,
   ): Promise<BulkImportResultDto> {
+    const now = Date.now();
+    for (const [k, entry] of this.recentImports) {
+      if (entry.expiresAt <= now) this.recentImports.delete(k);
+    }
+
+    const idempotencyKey = createHash('sha256')
+      .update(`${userId}:${currentGroupId}:${allowCrossGroup ? '1' : '0'}:`)
+      .update(fileBuffer)
+      .digest('hex');
+
+    const inflightOrCached = this.recentImports.get(idempotencyKey);
+    if (inflightOrCached && inflightOrCached.expiresAt > now) {
+      this.logger.log(
+        `bulkImport: returning idempotent result for duplicate submission (${idempotencyKey.slice(0, 12)})`,
+      );
+      return inflightOrCached.promise;
+    }
+
+    const promise = this.executeBulkImportGroupTasks(
+      userId,
+      currentGroupId,
+      fileBuffer,
+      allowCrossGroup,
+    ).catch((err) => {
+      this.recentImports.delete(idempotencyKey);
+      throw err;
+    });
+
+    this.recentImports.set(idempotencyKey, {
+      expiresAt: now + 60_000,
+      promise,
+    });
+    return promise;
+  }
+
+  private async executeBulkImportGroupTasks(
+    userId: string,
+    currentGroupId: string,
+    fileBuffer: Buffer,
+    allowCrossGroup = false,
+  ): Promise<BulkImportResultDto> {
     // Call shared validation (independent of preview)
-    const { validRows: rawValidRows, errors, staffNeedingInvitation, newProjectsMap } =
+    const { validRows: rawValidRows, errors, newProjectsMap } =
       await this.validateAndPrepareImport(userId, currentGroupId, fileBuffer);
 
     const validRows = allowCrossGroup
@@ -1343,82 +1388,21 @@ export class GroupTaskService {
     // Generate import batch ID (UUID) for tracking
     const importBatchId = randomUUID();
 
-    // ─── STEP 2: Create new projects (dedup by normalized name) ───
-    // key = normalizedProjectName, value = real projectId from DB
     const createdProjects = new Map<string, string>();
     let newProjectsCreated = 0;
-    // Track which new projects actually got at least 1 child task created successfully
     const newProjectsWithChildren = new Set<string>();
-
-    for (const [normalizedName, info] of newProjectsMap) {
-      try {
-        const project = await this.prisma.task.create({
-          data: {
-            title: info.projectName,
-            description: null,
-            context: 'group',
-            taskType: 'group',
-            ownerId: userId,
-            groupId: currentGroupId,
-            assignedTo: null,
-            parentTaskId: null, // Top-level project
-            createdBy: userId,
-            executionStatus: 'todo',
-            approvalStatus: null,
-            requiresEvidence: false,
-            importBatchId: importBatchId,
-            invitationId: null,
-          },
-        });
-        createdProjects.set(normalizedName, project.id);
-        newProjectsCreated++;
-        this.logger.log(
-          `Created new project "${info.projectName}" (${project.id}) in group ${currentGroupId}`,
-        );
-      } catch (err) {
-        this.logger.error(
-          `Failed to create project "${info.projectName}": ${err}`,
-        );
-        // Mark ALL rows referencing this project as errors
-        const tempId = `preview-new-project-${normalizedName}`;
-        for (const vr of validRows) {
-          if (vr.projectId === tempId) {
-            (vr as any)._skipRow = true;
-          }
-        }
-      }
-    }
-
-    // ─── STEP 3: Resolve temp projectIds to real IDs ───
-    for (const validRow of validRows) {
-      if (validRow.isNewProject) {
-        const normalizedName = validRow.row.projectName.toLowerCase().trim();
-        const realProjectId = createdProjects.get(normalizedName);
-        if (realProjectId) {
-          (validRow as any).projectId = realProjectId;
-        }
-        // If no realProjectId → project creation failed → _skipRow already set
-      }
-    }
-
-    // Track created Task chung (Subtask) by projectId
     const createdTaskChung = new Map<
       string,
       { taskChungId: string; groupId: string }
     >();
-
-    // Track pending assignments for invitation creation
     const pendingAssignments: Array<{
       taskId: string;
       groupId: string;
       staffUserId: string;
       staffUsername: string;
     }> = [];
-
     let successCount = 0;
     const importErrors: ImportRowError[] = [...errors];
-
-    // Track notifications per (assigneeId, groupId) pair
     const notificationMap = new Map<
       string,
       {
@@ -1431,158 +1415,190 @@ export class GroupTaskService {
       }
     >();
 
-    // Track max orderIndex per projectId for Subtasks
-    const maxOrderIndexByProject = new Map<string, number>();
+    // ─── STEPS 2–4: Atomic DB Transaction (OPS-01) ───
+    // All new Projects, Subtasks (Task chung), and Individual Tasks commit or roll back as one unit.
+    if (validRows.length > 0) {
+      await this.prisma.$transaction(
+        async (tx) => {
+          // STEP 2: Create new projects (dedup by normalized name)
+          for (const [normalizedName, info] of newProjectsMap) {
+            const tempId = `preview-new-project-${normalizedName}`;
+            const hasReferencingRows = validRows.some(
+              (vr) => vr.projectId === tempId,
+            );
+            if (!hasReferencingRows) continue;
 
-    // Pre-calculate max orderIndex for each project to assign sequential orderIndex to new Subtasks
-    // NOTE: For new projects, they have 0 existing subtasks → start at orderIndex 0
-    for (const validRow of validRows) {
-      if ((validRow as any)._skipRow) continue; // Project creation failed
-      const { projectId, row } = validRow;
-      if (row.taskChungTitle && !maxOrderIndexByProject.has(projectId)) {
-        if (validRow.isNewProject) {
-          // New project — no existing subtasks
-          maxOrderIndexByProject.set(projectId, 0);
-        } else {
-          // Existing project — query DB for max orderIndex
-          const existingSubtasks = await this.prisma.task.findMany({
-            where: {
-              parentTaskId: projectId,
-              taskType: 'subtask',
-              deletedAt: null,
-            },
-            orderBy: { orderIndex: 'desc' },
-            take: 1,
-            select: { orderIndex: true },
-          });
-          const maxIndex = existingSubtasks[0]?.orderIndex ?? 0;
-          maxOrderIndexByProject.set(projectId, maxIndex);
-        }
-      }
-    }
-
-    // ─── STEP 4: Loop through validRows and create tasks ───
-    for (const validRow of validRows) {
-      // Skip rows whose project failed to create
-      if ((validRow as any)._skipRow) {
-        importErrors.push({
-          row: validRow.row.rowIndex,
-          message: `Không thể tạo do dự án mới "${validRow.row.projectName}" không tạo được (xem log)`,
-        });
-        continue;
-      }
-
-      const { row, projectId, projectTitle, groupId, groupName, staffUserId, isMember } = validRow;
-
-      try {
-        if (row.taskChungTitle) {
-          // ===== CREATE TASK CHUNG (SUBTASK) =====
-
-          // Get next orderIndex for this project
-          const currentMaxIndex = maxOrderIndexByProject.get(projectId) ?? 0;
-          const nextOrderIndex = currentMaxIndex + 1;
-          maxOrderIndexByProject.set(projectId, nextOrderIndex); // Increment for next subtask
-
-          const taskChung = await this.prisma.task.create({
-            data: {
-              title: row.taskChungTitle,
-              description: null,
-              context: 'group',
-              taskType: 'subtask',
-              ownerId: userId,
-              groupId: groupId,
-              assignedTo: null, // Task chung không assign cho ai
-              parentTaskId: projectId, // Parent = project (existing group task)
-              createdBy: userId,
-              executionStatus: 'todo',
-              approvalStatus: null,
-              requiresEvidence: false,
-              importBatchId: importBatchId,
-              invitationId: null,
-              orderIndex: nextOrderIndex, // Assign sequential orderIndex
-            },
-          });
-
-          // Save to tracker for subsequent Individual Tasks
-          createdTaskChung.set(projectId, {
-            taskChungId: taskChung.id,
-            groupId: groupId,
-          });
-
-          successCount++;
-          if (validRow.isNewProject) newProjectsWithChildren.add(projectId);
-        } else if (row.taskCaNhanTitle) {
-          // ===== CREATE TASK CÁ NHÂN (INDIVIDUAL TASK) =====
-
-          // Get parent Task chung from tracker
-          const parent = createdTaskChung.get(projectId);
-          if (!parent) {
-            importErrors.push({
-              row: row.rowIndex,
-              message: `Không thể tạo do Task chung cha đã bị lỗi khi tạo (xem lỗi dòng phía trên)`,
+            const project = await tx.task.create({
+              data: {
+                title: info.projectName,
+                description: null,
+                context: 'group',
+                taskType: 'group',
+                ownerId: userId,
+                groupId: currentGroupId,
+                assignedTo: null,
+                parentTaskId: null,
+                createdBy: userId,
+                executionStatus: 'todo',
+                approvalStatus: null,
+                requiresEvidence: false,
+                importBatchId: importBatchId,
+                invitationId: null,
+              },
             });
-            continue;
+            createdProjects.set(normalizedName, project.id);
+            newProjectsCreated++;
+            this.logger.log(
+              `Created new project "${info.projectName}" (${project.id}) in group ${currentGroupId}`,
+            );
           }
 
-          const executionStatus = isMember ? 'todo' : 'pending_assignment';
-
-          const individualTask = await this.prisma.task.create({
-            data: {
-              title: row.taskCaNhanTitle,
-              description: null,
-              context: 'group',
-              taskType: 'individual',
-              ownerId: userId,
-              groupId: parent.groupId,
-              assignedTo: staffUserId,
-              parentTaskId: parent.taskChungId, // Parent = Task chung (subtask)
-              createdBy: userId,
-              executionStatus: executionStatus,
-              approvalStatus: null,
-              requiresEvidence: row.requiresEvidence ?? false,
-              importBatchId: importBatchId,
-              invitationId: null,
-            },
-          });
-
-          successCount++;
-          if (validRow.isNewProject) newProjectsWithChildren.add(projectId);
-
-          // Track notification per (assigneeId, groupId)
-          const notifKey = `${staffUserId}-${parent.groupId}`;
-          if (!notificationMap.has(notifKey)) {
-            notificationMap.set(notifKey, {
-              assigneeId: staffUserId!,
-              groupId: parent.groupId,
-              taskCount: 1,
-              firstProjectId: projectId,
-              firstSubtaskId: parent.taskChungId,
-              firstTaskId: individualTask.id,
-            });
-          } else {
-            notificationMap.get(notifKey)!.taskCount++;
+          // STEP 3: Resolve temp projectIds to real IDs
+          for (const validRow of validRows) {
+            if (validRow.isNewProject) {
+              const normalizedName = validRow.row.projectName
+                .toLowerCase()
+                .trim();
+              const realProjectId = createdProjects.get(normalizedName);
+              if (realProjectId) {
+                (validRow as any).projectId = realProjectId;
+              } else {
+                (validRow as any)._skipRow = true;
+              }
+            }
           }
 
-          // If staff not member, track for invitation
-          if (!isMember) {
-            pendingAssignments.push({
-              taskId: individualTask.id,
-              groupId: parent.groupId,
-              staffUserId: staffUserId!,
-              staffUsername: row.staffUsername!,
-            });
+          // Pre-calculate max orderIndex per projectId for Subtasks
+          const maxOrderIndexByProject = new Map<string, number>();
+          for (const validRow of validRows) {
+            if ((validRow as any)._skipRow) continue;
+            const { projectId, row } = validRow;
+            if (row.taskChungTitle && !maxOrderIndexByProject.has(projectId)) {
+              if (validRow.isNewProject) {
+                maxOrderIndexByProject.set(projectId, 0);
+              } else {
+                const existingSubtasks = await tx.task.findMany({
+                  where: {
+                    parentTaskId: projectId,
+                    taskType: 'subtask',
+                    deletedAt: null,
+                  },
+                  orderBy: { orderIndex: 'desc' },
+                  take: 1,
+                  select: { orderIndex: true },
+                });
+                const maxIndex = existingSubtasks[0]?.orderIndex ?? 0;
+                maxOrderIndexByProject.set(projectId, maxIndex);
+              }
+            }
           }
-        }
-      } catch (err) {
-        this.logger.warn(`Row ${row.rowIndex} create failed: ${err}`);
-        importErrors.push({
-          row: row.rowIndex,
-          message:
-            err instanceof Error
-              ? err.message
-              : 'Lỗi không xác định khi tạo task',
-        });
-      }
+
+          // STEP 4: Create Subtasks and Individual Tasks inside transaction
+          for (const validRow of validRows) {
+            if ((validRow as any)._skipRow) {
+              importErrors.push({
+                row: validRow.row.rowIndex,
+                message: `Không thể tạo do dự án mới "${validRow.row.projectName}" không tạo được`,
+              });
+              continue;
+            }
+
+            const { row, projectId, groupId, staffUserId, isMember } = validRow;
+
+            if (row.taskChungTitle) {
+              const currentMaxIndex =
+                maxOrderIndexByProject.get(projectId) ?? 0;
+              const nextOrderIndex = currentMaxIndex + 1;
+              maxOrderIndexByProject.set(projectId, nextOrderIndex);
+
+              const taskChung = await tx.task.create({
+                data: {
+                  title: row.taskChungTitle,
+                  description: null,
+                  context: 'group',
+                  taskType: 'subtask',
+                  ownerId: userId,
+                  groupId: groupId,
+                  assignedTo: null,
+                  parentTaskId: projectId,
+                  createdBy: userId,
+                  executionStatus: 'todo',
+                  approvalStatus: null,
+                  requiresEvidence: false,
+                  importBatchId: importBatchId,
+                  invitationId: null,
+                  orderIndex: nextOrderIndex,
+                },
+              });
+
+              createdTaskChung.set(projectId, {
+                taskChungId: taskChung.id,
+                groupId: groupId,
+              });
+
+              successCount++;
+              if (validRow.isNewProject) newProjectsWithChildren.add(projectId);
+            } else if (row.taskCaNhanTitle) {
+              const parent = createdTaskChung.get(projectId);
+              if (!parent) {
+                importErrors.push({
+                  row: row.rowIndex,
+                  message: `Không thể tạo do Task chung cha đã bị lỗi khi xác thực ở dòng phía trên`,
+                });
+                continue;
+              }
+
+              const executionStatus = isMember ? 'todo' : 'pending_assignment';
+
+              const individualTask = await tx.task.create({
+                data: {
+                  title: row.taskCaNhanTitle,
+                  description: null,
+                  context: 'group',
+                  taskType: 'individual',
+                  ownerId: userId,
+                  groupId: parent.groupId,
+                  assignedTo: staffUserId,
+                  parentTaskId: parent.taskChungId,
+                  createdBy: userId,
+                  executionStatus: executionStatus,
+                  approvalStatus: null,
+                  requiresEvidence: row.requiresEvidence ?? false,
+                  importBatchId: importBatchId,
+                  invitationId: null,
+                },
+              });
+
+              successCount++;
+              if (validRow.isNewProject) newProjectsWithChildren.add(projectId);
+
+              const notifKey = `${staffUserId}-${parent.groupId}`;
+              if (!notificationMap.has(notifKey)) {
+                notificationMap.set(notifKey, {
+                  assigneeId: staffUserId!,
+                  groupId: parent.groupId,
+                  taskCount: 1,
+                  firstProjectId: projectId,
+                  firstSubtaskId: parent.taskChungId,
+                  firstTaskId: individualTask.id,
+                });
+              } else {
+                notificationMap.get(notifKey)!.taskCount++;
+              }
+
+              if (!isMember) {
+                pendingAssignments.push({
+                  taskId: individualTask.id,
+                  groupId: parent.groupId,
+                  staffUserId: staffUserId!,
+                  staffUsername: row.staffUsername!,
+                });
+              }
+            }
+          }
+        },
+        { maxWait: 10000, timeout: 30000 },
+      );
     }
 
     this.logger.log(

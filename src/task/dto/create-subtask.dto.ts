@@ -42,6 +42,14 @@ export class CreateSubtaskDto {
   orderIndex?: number;
 
   @ApiPropertyOptional({
+    description: 'Start date (ISO 8601)',
+  })
+  @ValidateIf((_, value) => value !== null && value !== undefined && value !== '')
+  @IsDateString()
+  @IsOptional()
+  startDate?: string | null;
+
+  @ApiPropertyOptional({
     description: 'Due date (ISO 8601)',
   })
   @ValidateIf((_, value) => value !== null && value !== undefined && value !== '')

@@ -67,7 +67,14 @@ export class HierarchyController {
   @ApiResponse({ status: 201, description: 'Project created successfully' })
   async createGroupTask(
     @Headers('x-user-id') userId: string | undefined,
-    @Body() body: { groupId: string; title: string; description?: string },
+    @Body()
+    body: {
+      groupId: string;
+      title: string;
+      description?: string;
+      startDate?: string | null;
+      dueDate?: string | null;
+    },
   ) {
     if (!userId) {
       throw new UnauthorizedException('x-user-id header is required');
@@ -77,6 +84,8 @@ export class HierarchyController {
       body.title,
       userId,
       body.description,
+      body.startDate,
+      body.dueDate,
     );
   }
 

@@ -159,6 +159,36 @@ export class HierarchyService {
     });
   }
 
+  private parseOptionalDate(
+    raw: unknown,
+    fieldLabel: string,
+  ): Date | null | undefined {
+    if (raw === undefined) return undefined;
+    if (raw === null || raw === '') return null;
+    if (raw instanceof Date) {
+      if (Number.isNaN(raw.getTime())) {
+        throw new BadRequestException(`Định dạng ${fieldLabel} không hợp lệ`);
+      }
+      return raw;
+    }
+    if (typeof raw === 'string') {
+      const parsed = new Date(raw);
+      if (Number.isNaN(parsed.getTime())) {
+        throw new BadRequestException(`Định dạng ${fieldLabel} không hợp lệ`);
+      }
+      return parsed;
+    }
+    throw new BadRequestException(`Định dạng ${fieldLabel} không hợp lệ`);
+  }
+
+  private assertValidDateRange(start?: Date | null, due?: Date | null) {
+    if (start && due && due.getTime() < start.getTime()) {
+      throw new BadRequestException(
+        'Ngày kết thúc (deadline) không được nhỏ hơn ngày bắt đầu',
+      );
+    }
+  }
+
   /**
    * Create a top-level group task (project) for a given groupId
    */
@@ -167,8 +197,14 @@ export class HierarchyService {
     title: string,
     userId: string,
     description?: string,
+    rawStartDate?: string | null,
+    rawDueDate?: string | null,
   ) {
     await this.groupAccess.assertGroupOwner(userId, groupId);
+    const startDate = this.parseOptionalDate(rawStartDate, 'ngày bắt đầu') ?? null;
+    const dueDate = this.parseOptionalDate(rawDueDate, 'hạn hoàn thành') ?? null;
+    this.assertValidDateRange(startDate, dueDate);
+
     const project = await this.prisma.task.create({
       data: {
         title,
@@ -178,6 +214,8 @@ export class HierarchyService {
         ownerId: userId,
         groupId,
         parentTaskId: null,
+        startDate,
+        dueDate,
         executionStatus: 'todo',
         createdBy: userId,
       },
@@ -232,6 +270,10 @@ export class HierarchyService {
     const nextOrderIndex =
       dto.orderIndex ?? (existingSubtasks[0]?.orderIndex ?? 0) + 1;
 
+    const startDate = this.parseOptionalDate(dto.startDate, 'ngày bắt đầu') ?? null;
+    const dueDate = this.parseOptionalDate(dto.dueDate, 'hạn hoàn thành') ?? null;
+    this.assertValidDateRange(startDate, dueDate);
+
     // Create subtask
     const subtask = await this.prisma.task.create({
       data: {
@@ -244,7 +286,8 @@ export class HierarchyService {
         parentTaskId: dto.groupTaskId,
         requiresEvidence: dto.requiresEvidence ?? false,
         orderIndex: nextOrderIndex,
-        dueDate: dto.dueDate ? new Date(dto.dueDate) : null,
+        startDate,
+        dueDate,
         executionStatus: 'todo',
         createdBy: userId,
       },
@@ -303,6 +346,9 @@ export class HierarchyService {
     // Inherit requiresEvidence from subtask if not explicitly set
     const requiresEvidence =
       dto.requiresEvidence ?? subtask.requiresEvidence ?? false;
+    const startDate = this.parseOptionalDate(dto.startDate, 'ngày bắt đầu') ?? null;
+    const dueDate = this.parseOptionalDate(dto.dueDate, 'hạn hoàn thành') ?? null;
+    this.assertValidDateRange(startDate, dueDate);
 
     const individualTask = await this.prisma.task.create({
       data: {
@@ -315,7 +361,8 @@ export class HierarchyService {
         parentTaskId: dto.subtaskId,
         assignedTo: dto.assignedTo ?? null,
         requiresEvidence,
-        dueDate: dto.dueDate ? new Date(dto.dueDate) : null,
+        startDate,
+        dueDate,
         executionStatus: 'todo',
         createdBy: userId,
       },
@@ -1368,6 +1415,18 @@ export class HierarchyService {
       throw new ForbiddenException('Only the project owner can update subtasks');
     }
     const { taskType, id, parentTaskId, ownerId, ...safeData } = data;
+    if ('startDate' in safeData) {
+      safeData.startDate = this.parseOptionalDate(safeData.startDate, 'ngày bắt đầu');
+    }
+    if ('dueDate' in safeData) {
+      safeData.dueDate = this.parseOptionalDate(safeData.dueDate, 'hạn hoàn thành');
+    }
+    const effectiveSubtaskStart =
+      'startDate' in safeData ? safeData.startDate : subtask.startDate;
+    const effectiveSubtaskDue =
+      'dueDate' in safeData ? safeData.dueDate : subtask.dueDate;
+    this.assertValidDateRange(effectiveSubtaskStart, effectiveSubtaskDue);
+
     return this.prisma.task.update({
       where: { id: subtaskId },
       data: safeData,
@@ -1440,17 +1499,24 @@ export class HierarchyService {
     }
 
     const { taskType, id, parentTaskId, ownerId, ...safeData } = data;
-    if ('dueDate' in safeData) {
-      if (safeData.dueDate === null || safeData.dueDate === '') {
-        safeData.dueDate = null;
-      } else if (typeof safeData.dueDate === 'string') {
-        const parsedDate = new Date(safeData.dueDate);
-        if (Number.isNaN(parsedDate.getTime())) {
-          throw new BadRequestException('Định dạng hạn hoàn thành (dueDate) không hợp lệ');
-        }
-        safeData.dueDate = parsedDate;
-      }
+    if ('startDate' in safeData) {
+      safeData.startDate = this.parseOptionalDate(
+        safeData.startDate,
+        'ngày bắt đầu (startDate)',
+      );
     }
+    if ('dueDate' in safeData) {
+      safeData.dueDate = this.parseOptionalDate(
+        safeData.dueDate,
+        'hạn hoàn thành (dueDate)',
+      );
+    }
+    const effectiveStart =
+      'startDate' in safeData ? safeData.startDate : task.startDate;
+    const effectiveDue =
+      'dueDate' in safeData ? safeData.dueDate : task.dueDate;
+    this.assertValidDateRange(effectiveStart, effectiveDue);
+
     const resolvedGroupId =
       task.groupId || task.parentTask?.groupId || groupTask?.groupId || null;
 
@@ -1463,7 +1529,7 @@ export class HierarchyService {
         if (resolvedGroupId) {
           await this.groupAccess.assertGroupMember(safeData.assignedTo, resolvedGroupId);
         }
-        // Reset status cleanly when handing over an unassigned / failed / pending task to Staff B
+        // Reset status cleanly when handing over an unassigned / failed / pending / pending-review task to Staff B
         if (
           !task.assignedTo ||
           task.executionStatus === 'pending_assignment' ||
@@ -1472,6 +1538,12 @@ export class HierarchyService {
           safeData.executionStatus = 'todo';
           safeData.approvalStatus = null;
           safeData.invitationId = null;
+        } else if (
+          task.executionStatus === 'done' &&
+          task.approvalStatus !== 'approved'
+        ) {
+          safeData.executionStatus = 'processing';
+          safeData.approvalStatus = null;
         }
       } else {
         safeData.assignedTo = null;
@@ -1491,6 +1563,38 @@ export class HierarchyService {
         safeData.assignedTo &&
         safeData.assignedTo !== task.assignedTo
       ) {
+        if (groupTask?.id) {
+          await tx.projectMember.upsert({
+            where: {
+              projectId_userId: {
+                projectId: groupTask.id,
+                userId: safeData.assignedTo,
+              },
+            },
+            create: {
+              projectId: groupTask.id,
+              userId: safeData.assignedTo,
+              addedBy: userId,
+            },
+            update: {},
+          });
+        }
+        if (task.parentTaskId) {
+          await tx.subtaskMember.upsert({
+            where: {
+              subtaskId_userId: {
+                subtaskId: task.parentTaskId,
+                userId: safeData.assignedTo,
+              },
+            },
+            create: {
+              subtaskId: task.parentTaskId,
+              userId: safeData.assignedTo,
+              addedBy: userId,
+            },
+            update: {},
+          });
+        }
         await tx.unassignedTask.updateMany({
           where: { taskId, reassignedTo: null },
           data: {

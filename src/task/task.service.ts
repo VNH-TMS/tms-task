@@ -23,15 +23,26 @@ const VALID_TRANSITIONS: Record<string, string[]> = {
 export class TaskService {
   constructor(private readonly prisma: PrismaService) {}
 
+  private validateDateRange(start?: Date | null, due?: Date | null) {
+    if (start && due && due.getTime() < start.getTime()) {
+      throw new BadRequestException('Ngày hạn hoàn thành không được nhỏ hơn ngày bắt đầu');
+    }
+  }
+
   /**
    * Tạo task cá nhân mới
    */
   async createPersonalTask(userId: string, dto: CreatePersonalTaskDto) {
+    const startDate = dto.startDate ? new Date(dto.startDate) : null;
+    const dueDate = dto.dueDate ? new Date(dto.dueDate) : null;
+    this.validateDateRange(startDate, dueDate);
+
     return this.prisma.task.create({
       data: {
         title: dto.title,
         description: dto.description ?? null,
-        dueDate: dto.dueDate ? new Date(dto.dueDate) : null,
+        startDate,
+        dueDate,
         context: 'personal',
         taskType: 'individual',
         ownerId: userId,
@@ -127,7 +138,20 @@ export class TaskService {
     dto: UpdatePersonalTaskDto,
   ) {
     // Validate ownership
-    await this.findOnePersonalTask(userId, taskId);
+    const existing = await this.findOnePersonalTask(userId, taskId);
+    const nextStart =
+      dto.startDate !== undefined
+        ? dto.startDate
+          ? new Date(dto.startDate)
+          : null
+        : existing.startDate;
+    const nextDue =
+      dto.dueDate !== undefined
+        ? dto.dueDate
+          ? new Date(dto.dueDate)
+          : null
+        : existing.dueDate;
+    this.validateDateRange(nextStart, nextDue);
 
     return this.prisma.task.update({
       where: { id: taskId },
@@ -136,9 +160,8 @@ export class TaskService {
         ...(dto.description !== undefined
           ? { description: dto.description }
           : {}),
-        ...(dto.dueDate !== undefined
-          ? { dueDate: dto.dueDate ? new Date(dto.dueDate) : null }
-          : {}),
+        ...(dto.startDate !== undefined ? { startDate: nextStart } : {}),
+        ...(dto.dueDate !== undefined ? { dueDate: nextDue } : {}),
         updatedBy: userId,
       },
     });

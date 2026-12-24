@@ -1,4 +1,4 @@
-import { IsNotEmpty, IsString, IsOptional, IsIn, IsUUID } from 'class-validator';
+import { IsNotEmpty, IsString, IsOptional, IsIn, IsUUID, IsDateString, ValidateIf } from 'class-validator';
 
 export class CreateProposalDto {
   @IsNotEmpty()
@@ -29,4 +29,14 @@ export class CreateProposalDto {
   @IsOptional()
   @IsUUID()
   targetParentId?: string;
+
+  @ValidateIf((_, value) => value !== null && value !== undefined && value !== '')
+  @IsDateString()
+  @IsOptional()
+  startDate?: string | null;
+
+  @ValidateIf((_, value) => value !== null && value !== undefined && value !== '')
+  @IsDateString()
+  @IsOptional()
+  dueDate?: string | null;
 }

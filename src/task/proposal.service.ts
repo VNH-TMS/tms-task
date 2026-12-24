@@ -112,6 +112,14 @@ export class ProposalService {
         parent.taskType === 'group' ? parent.id : parent.parentTaskId;
     }
 
+    const startDate = dto.startDate ? new Date(dto.startDate) : null;
+    const dueDate = dto.dueDate ? new Date(dto.dueDate) : null;
+    if (startDate && dueDate && dueDate.getTime() < startDate.getTime()) {
+      throw new BadRequestException(
+        'Ngày kết thúc (deadline) không được nhỏ hơn ngày bắt đầu',
+      );
+    }
+
     const proposal = await this.prisma.taskProposal.create({
       data: {
         groupId: dto.groupId,
@@ -120,6 +128,8 @@ export class ProposalService {
         description: dto.description?.trim() || null,
         proposalType: normalizedType,
         parentTaskId: targetParentId,
+        startDate,
+        dueDate,
         status: 'pending',
       },
     });
@@ -294,6 +304,8 @@ export class ProposalService {
           parentTaskId: groupTask.id,
           requiresEvidence: false,
           orderIndex: nextOrderIndex,
+          startDate: proposal.startDate ?? null,
+          dueDate: proposal.dueDate ?? null,
           executionStatus: 'todo',
           createdBy: proposal.proposedBy,
         },
@@ -372,6 +384,8 @@ export class ProposalService {
             parentTaskId: subtask.id,
             assignedTo: proposal.proposedBy,
             requiresEvidence: subtask.requiresEvidence ?? false,
+            startDate: proposal.startDate ?? null,
+            dueDate: proposal.dueDate ?? null,
             executionStatus: 'todo',
             createdBy: proposal.proposedBy,
           },

@@ -68,8 +68,9 @@ model Task {
   // Display Order (for subtasks under group task)
   orderIndex Int? @map("order_index")
 
-  // Deadline / Due Date
-  dueDate DateTime? @map("due_date")
+  // Schedule: Start Date & Deadline / Due Date
+  startDate DateTime? @map("start_date")
+  dueDate   DateTime? @map("due_date")
 
   // Audit
   createdBy String  @map("created_by") @db.Uuid
@@ -110,6 +111,7 @@ model Task {
   @@index([deletedAt], map: "idx_tasks_deleted_at")
   @@index([importBatchId], map: "idx_tasks_import_batch_id")
   @@index([invitationId], map: "idx_tasks_invitation_id")
+  @@index([startDate], map: "idx_tasks_start_date")
   @@index([dueDate], map: "idx_tasks_due_date")
   @@map("tasks")
 }
@@ -225,8 +227,10 @@ model TaskProposal {
   description  String?
 
   // Proposal type: what kind of task is being proposed
-  proposalType String  @map("proposal_type") @db.VarChar(50) // 'subtask' | 'individual'
-  parentTaskId String? @map("parent_task_id") @db.Uuid // Target projectId (for subtask) or subtaskId (for individual)
+  proposalType String    @map("proposal_type") @db.VarChar(50) // 'subtask' | 'individual'
+  parentTaskId String?   @map("parent_task_id") @db.Uuid // Target projectId (for subtask) or subtaskId (for individual)
+  startDate    DateTime? @map("start_date")
+  dueDate      DateTime? @map("due_date")
 
   // Review status
   status     String    @default("pending") @db.VarChar(50) // 'pending' | 'approved' | 'rejected'

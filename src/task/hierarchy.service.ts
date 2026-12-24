@@ -1892,4 +1892,196 @@ export class HierarchyService {
       this.isRemindingDeadlines = false;
     }
   }
+
+  // ============================================================
+  // Admin Portal Overview & Audit Logs
+  // ============================================================
+
+  async getAdminPlatformOverview() {
+    const now = new Date();
+    const [allTasks, pendingProposalsCount] = await Promise.all([
+      this.prisma.task.findMany({
+        where: { deletedAt: null },
+        select: {
+          id: true,
+          context: true,
+          taskType: true,
+          groupId: true,
+          assignedTo: true,
+          executionStatus: true,
+          approvalStatus: true,
+          dueDate: true,
+        },
+      }),
+      this.prisma.taskProposal.count({
+        where: { status: 'pending' },
+      }),
+    ]);
+
+    let totalProjects = 0;
+    let totalSubtasks = 0;
+    let totalIndividualTasks = 0;
+    let totalPersonalTasks = 0;
+    let todoTasks = 0;
+    let processingTasks = 0;
+    let pendingApprovalTasks = 0;
+    let completedTasks = 0;
+    let overdueTasks = 0;
+    let unassignedPoolCount = 0;
+
+    const groupStats: Record<
+      string,
+      { projects: number; subtasks: number; tasks: number; completed: number; overdue: number; unassigned: number }
+    > = {};
+
+    const ensureGroup = (gid: string) => {
+      if (!groupStats[gid]) {
+        groupStats[gid] = {
+          projects: 0,
+          subtasks: 0,
+          tasks: 0,
+          completed: 0,
+          overdue: 0,
+          unassigned: 0,
+        };
+      }
+      return groupStats[gid];
+    };
+
+    for (const t of allTasks) {
+      if (t.context === 'personal') {
+        totalPersonalTasks += 1;
+        if (t.executionStatus === 'done') completedTasks += 1;
+        else if (t.executionStatus === 'processing') processingTasks += 1;
+        else todoTasks += 1;
+        if (t.executionStatus !== 'done' && t.dueDate && t.dueDate < now) {
+          overdueTasks += 1;
+        }
+        continue;
+      }
+
+      if (t.taskType === 'group') {
+        totalProjects += 1;
+        if (t.groupId) ensureGroup(t.groupId).projects += 1;
+      } else if (t.taskType === 'subtask') {
+        totalSubtasks += 1;
+        if (t.groupId) ensureGroup(t.groupId).subtasks += 1;
+      } else if (t.taskType === 'individual') {
+        totalIndividualTasks += 1;
+        const g = t.groupId ? ensureGroup(t.groupId) : null;
+        if (g) g.tasks += 1;
+
+        const isDone =
+          t.executionStatus === 'done' && t.approvalStatus === 'approved';
+        const isReview =
+          t.executionStatus === 'done' && t.approvalStatus === 'pending';
+        const isProcessing =
+          t.executionStatus === 'processing' || t.approvalStatus === 'rejected';
+
+        if (isDone) {
+          completedTasks += 1;
+          if (g) g.completed += 1;
+        } else if (isReview) {
+          pendingApprovalTasks += 1;
+        } else if (isProcessing) {
+          processingTasks += 1;
+        } else {
+          todoTasks += 1;
+        }
+
+        if (!isDone && t.dueDate && t.dueDate < now) {
+          overdueTasks += 1;
+          if (g) g.overdue += 1;
+        }
+
+        if (!t.assignedTo && t.executionStatus !== 'pending_assignment') {
+          unassignedPoolCount += 1;
+          if (g) g.unassigned += 1;
+        }
+      }
+    }
+
+    return {
+      counts: {
+        totalProjects,
+        totalSubtasks,
+        totalIndividualTasks,
+        totalPersonalTasks,
+        totalWorkItems: totalIndividualTasks + totalPersonalTasks,
+        todoTasks,
+        processingTasks,
+        pendingApprovalTasks,
+        completedTasks,
+        overdueTasks,
+        unassignedPoolCount,
+        pendingProposalsCount,
+      },
+      groupStats,
+    };
+  }
+
+  async recordAdminAuditLog(payload: {
+    actorId: string;
+    actorUsername: string;
+    action: string;
+    targetType: string;
+    targetId?: string | null;
+    targetLabel?: string | null;
+    details?: string | null;
+  }) {
+    if (!payload.actorId || !payload.action || !payload.targetType) {
+      throw new BadRequestException('Thiếu thông tin bắt buộc cho nhật ký kiểm toán');
+    }
+    return this.prisma.adminAuditLog.create({
+      data: {
+        actorId: payload.actorId,
+        actorUsername: payload.actorUsername || 'admin',
+        action: payload.action,
+        targetType: payload.targetType,
+        targetId: payload.targetId ?? null,
+        targetLabel: payload.targetLabel ?? null,
+        details: payload.details ?? null,
+      },
+    });
+  }
+
+  async getAdminAuditFeed(limit = 80) {
+    const [adminLogs, workflowLogs] = await Promise.all([
+      this.prisma.adminAuditLog.findMany({
+        orderBy: { createdAt: 'desc' },
+        take: limit,
+      }),
+      this.prisma.approvalAuditLog.findMany({
+        orderBy: { performedAt: 'desc' },
+        take: limit,
+        include: {
+          task: {
+            select: {
+              id: true,
+              title: true,
+              taskType: true,
+              groupId: true,
+            },
+          },
+        },
+      }),
+    ]);
+
+    return {
+      adminLogs,
+      workflowLogs: workflowLogs.map((w) => ({
+        id: w.id,
+        action: w.action,
+        previousStatus: w.previousStatus,
+        newStatus: w.newStatus,
+        feedback: w.feedback,
+        performedBy: w.performedBy,
+        performedAt: w.performedAt,
+        taskId: w.taskId,
+        taskTitle: w.task?.title || 'Công việc',
+        taskType: w.task?.taskType || 'individual',
+        groupId: w.task?.groupId || null,
+      })),
+    };
+  }
 }

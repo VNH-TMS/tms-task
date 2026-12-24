@@ -256,3 +256,21 @@ model TaskProposal {
   @@index([createdAt(sort: Desc)], map: "idx_proposals_created_at")
   @@map("task_proposals")
 }
+
+/// Platform-wide administrative audit log recorded by tms-admin
+model AdminAuditLog {
+  id            String   @id @default(uuid()) @db.Uuid
+  actorId       String   @map("actor_id") @db.VarChar(100)
+  actorUsername String   @map("actor_username") @db.VarChar(255)
+  action        String   @db.VarChar(80)
+  targetType    String   @map("target_type") @db.VarChar(50)
+  targetId      String?  @map("target_id") @db.VarChar(100)
+  targetLabel   String?  @map("target_label") @db.VarChar(255)
+  details       String?  @db.Text
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@index([action], map: "idx_admin_audit_action")
+  @@index([targetType], map: "idx_admin_audit_target_type")
+  @@index([createdAt(sort: Desc)], map: "idx_admin_audit_created_at")
+  @@map("admin_audit_logs")
+}

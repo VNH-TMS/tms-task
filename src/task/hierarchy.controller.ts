@@ -9,7 +9,9 @@ import {
   Query,
   Headers,
   UnauthorizedException,
+  ForbiddenException,
 } from '@nestjs/common';
+import { timingSafeEqual } from 'node:crypto';
 import { ApiTags, ApiOperation, ApiResponse, ApiHeader } from '@nestjs/swagger';
 import { HierarchyService } from './hierarchy.service.js';
 import {
@@ -599,5 +601,60 @@ export class HierarchyController {
       throw new UnauthorizedException('x-user-id header is required');
     }
     return this.hierarchyService.deleteIndividualTask(id, userId);
+  }
+
+  // ============================================================
+  // Admin Portal Overview & Audit Logs (x-internal-secret only)
+  // ============================================================
+
+  private assertInternalAdminSecret(secretHeader: string | undefined) {
+    const expected = process.env.INTERNAL_SECRET || '';
+    if (!secretHeader || !expected) {
+      throw new ForbiddenException('Yêu cầu khóa nội bộ quản trị viên hợp lệ');
+    }
+    const a = Buffer.from(secretHeader);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !timingSafeEqual(a, b)) {
+      throw new ForbiddenException('Khóa nội bộ quản trị viên không hợp lệ');
+    }
+  }
+
+  @Get('admin/overview')
+  @ApiOperation({ summary: 'Admin: Platform-wide task & project overview metrics' })
+  async getAdminOverview(
+    @Headers('x-internal-secret') internalSecret: string | undefined,
+  ) {
+    this.assertInternalAdminSecret(internalSecret);
+    return this.hierarchyService.getAdminPlatformOverview();
+  }
+
+  @Get('admin/audit-logs')
+  @ApiOperation({ summary: 'Admin: Unified administrative and workflow audit logs' })
+  async getAdminAuditLogs(
+    @Headers('x-internal-secret') internalSecret: string | undefined,
+    @Query('limit') limitRaw?: string,
+  ) {
+    this.assertInternalAdminSecret(internalSecret);
+    const limit = Math.min(Math.max(Number(limitRaw) || 80, 10), 250);
+    return this.hierarchyService.getAdminAuditFeed(limit);
+  }
+
+  @Post('admin/audit-logs')
+  @ApiOperation({ summary: 'Admin: Record an administrative audit log entry' })
+  async createAdminAuditLog(
+    @Headers('x-internal-secret') internalSecret: string | undefined,
+    @Body()
+    body: {
+      actorId: string;
+      actorUsername: string;
+      action: string;
+      targetType: string;
+      targetId?: string | null;
+      targetLabel?: string | null;
+      details?: string | null;
+    },
+  ) {
+    this.assertInternalAdminSecret(internalSecret);
+    return this.hierarchyService.recordAdminAuditLog(body);
   }
 }

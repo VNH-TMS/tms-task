@@ -1,13 +1,17 @@
-import { IsNotEmpty, IsString, IsOptional, IsIn, IsUUID } from 'class-validator';
+import { IsString, IsOptional, IsIn, IsUUID } from 'class-validator';
 
 export class ReviewProposalDto {
-  @IsNotEmpty()
+  @IsOptional()
   @IsUUID()
-  reviewedBy: string;
+  reviewedBy?: string;
 
-  @IsNotEmpty()
+  @IsOptional()
   @IsIn(['approved', 'rejected'])
-  decision: string;
+  decision?: string;
+
+  @IsOptional()
+  @IsIn(['approved', 'rejected'])
+  action?: string;
 
   @IsOptional()
   @IsString()

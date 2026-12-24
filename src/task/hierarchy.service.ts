@@ -5,6 +5,7 @@ import {
   Logger,
   NotFoundException,
 } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { GroupAccessService } from './group-access.service.js';
 import {
@@ -28,6 +29,8 @@ const NOTIFICATION_SERVICE_URL =
 @Injectable()
 export class HierarchyService {
   private readonly logger = new Logger(HierarchyService.name);
+  private readonly sentDeadlineReminders = new Set<string>();
+  private isRemindingDeadlines = false;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -241,6 +244,7 @@ export class HierarchyService {
         parentTaskId: dto.groupTaskId,
         requiresEvidence: dto.requiresEvidence ?? false,
         orderIndex: nextOrderIndex,
+        dueDate: dto.dueDate ? new Date(dto.dueDate) : null,
         executionStatus: 'todo',
         createdBy: userId,
       },
@@ -309,8 +313,9 @@ export class HierarchyService {
         ownerId: userId,
         groupId: subtask.groupId,
         parentTaskId: dto.subtaskId,
-        assignedTo: dto.assignedTo,
+        assignedTo: dto.assignedTo ?? null,
         requiresEvidence,
+        dueDate: dto.dueDate ? new Date(dto.dueDate) : null,
         executionStatus: 'todo',
         createdBy: userId,
       },
@@ -1435,6 +1440,17 @@ export class HierarchyService {
     }
 
     const { taskType, id, parentTaskId, ownerId, ...safeData } = data;
+    if ('dueDate' in safeData) {
+      if (safeData.dueDate === null || safeData.dueDate === '') {
+        safeData.dueDate = null;
+      } else if (typeof safeData.dueDate === 'string') {
+        const parsedDate = new Date(safeData.dueDate);
+        if (Number.isNaN(parsedDate.getTime())) {
+          throw new BadRequestException('Định dạng hạn hoàn thành (dueDate) không hợp lệ');
+        }
+        safeData.dueDate = parsedDate;
+      }
+    }
     const resolvedGroupId =
       task.groupId || task.parentTask?.groupId || groupTask?.groupId || null;
 
@@ -1546,5 +1562,230 @@ export class HierarchyService {
       data: { deletedAt: new Date() },
     });
     return { message: 'Individual task deleted successfully' };
+  }
+
+  /**
+   * Project-level statistics & deadline health
+   */
+  async getProjectStatistics(groupTaskId: string, userId: string) {
+    const project = await this.prisma.task.findUnique({
+      where: { id: groupTaskId, ...this.notDeleted() },
+    });
+    if (!project || project.taskType !== 'group') {
+      throw new NotFoundException('Project not found');
+    }
+    if (project.groupId) {
+      await this.groupAccess.assertGroupMember(userId, project.groupId);
+    }
+
+    const subtasks = await this.prisma.task.findMany({
+      where: {
+        parentTaskId: groupTaskId,
+        taskType: 'subtask',
+        ...this.notDeleted(),
+      },
+      orderBy: [{ orderIndex: 'asc' }, { createdAt: 'asc' }],
+    });
+
+    const subtaskIds = subtasks.map((s) => s.id);
+    const individualTasks =
+      subtaskIds.length > 0
+        ? await this.prisma.task.findMany({
+            where: {
+              parentTaskId: { in: subtaskIds },
+              taskType: 'individual',
+              ...this.notDeleted(),
+            },
+          })
+        : [];
+
+    const now = new Date();
+    const soonThreshold = new Date(now.getTime() + 48 * 60 * 60 * 1000);
+
+    const byStatus = { todo: 0, processing: 0, review: 0, done: 0 };
+    let overdueCount = 0;
+    let dueSoonCount = 0;
+    let unassignedCount = 0;
+
+    const mapDisplayStatus = (t: {
+      executionStatus: string;
+      approvalStatus: string | null;
+    }): 'todo' | 'processing' | 'review' | 'done' => {
+      if (t.executionStatus === 'done' && t.approvalStatus === 'approved') {
+        return 'done';
+      }
+      if (t.executionStatus === 'done' && t.approvalStatus === 'pending') {
+        return 'review';
+      }
+      if (t.approvalStatus === 'rejected' || t.executionStatus === 'processing') {
+        return 'processing';
+      }
+      return 'todo';
+    };
+
+    const byAssigneeMap = new Map<
+      string,
+      { userId: string; total: number; done: number; review: number; processing: number; todo: number; overdue: number }
+    >();
+
+    for (const t of individualTasks) {
+      const ds = mapDisplayStatus(t);
+      byStatus[ds] += 1;
+
+      if (!t.assignedTo && t.executionStatus !== 'pending_assignment') {
+        unassignedCount += 1;
+      }
+
+      const isFinished = ds === 'done';
+      if (!isFinished && t.dueDate) {
+        if (t.dueDate < now) {
+          overdueCount += 1;
+        } else if (t.dueDate <= soonThreshold) {
+          dueSoonCount += 1;
+        }
+      }
+
+      if (t.assignedTo) {
+        const cur = byAssigneeMap.get(t.assignedTo) ?? {
+          userId: t.assignedTo,
+          total: 0,
+          done: 0,
+          review: 0,
+          processing: 0,
+          todo: 0,
+          overdue: 0,
+        };
+        cur.total += 1;
+        cur[ds] += 1;
+        if (!isFinished && t.dueDate && t.dueDate < now) {
+          cur.overdue += 1;
+        }
+        byAssigneeMap.set(t.assignedTo, cur);
+      }
+    }
+
+    const bySubtask = subtasks.map((st) => {
+      const children = individualTasks.filter((t) => t.parentTaskId === st.id);
+      const done = children.filter((t) => mapDisplayStatus(t) === 'done').length;
+      const overdue = children.filter(
+        (t) => mapDisplayStatus(t) !== 'done' && t.dueDate && t.dueDate < now,
+      ).length;
+      return {
+        id: st.id,
+        title: st.title,
+        total: children.length,
+        done,
+        overdue,
+        completionRate:
+          children.length > 0 ? Math.round((done / children.length) * 100) : 0,
+      };
+    });
+
+    const totalTasks = individualTasks.length;
+    const completionRate =
+      totalTasks > 0 ? Math.round((byStatus.done / totalTasks) * 100) : 0;
+
+    return {
+      projectId: project.id,
+      projectTitle: project.title,
+      totalSubtasks: subtasks.length,
+      totalTasks,
+      completionRate,
+      overdueCount,
+      dueSoonCount,
+      unassignedCount,
+      byStatus,
+      bySubtask,
+      byAssignee: Array.from(byAssigneeMap.values()).sort(
+        (a, b) => b.total - a.total,
+      ),
+    };
+  }
+
+  /**
+   * Periodic reminder for unfinished tasks due within the next 24 hours
+   */
+  @Cron('0 0 */6 * * *')
+  async remindUpcomingDeadlines() {
+    if (this.isRemindingDeadlines) return;
+    this.isRemindingDeadlines = true;
+    try {
+      const now = new Date();
+      const next24h = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+      const dateKey = now.toISOString().slice(0, 10);
+
+      if (this.sentDeadlineReminders.size > 2000) {
+        this.sentDeadlineReminders.clear();
+      }
+
+      const upcoming = await this.prisma.task.findMany({
+        where: {
+          deletedAt: null,
+          dueDate: { gt: now, lte: next24h },
+          NOT: {
+            AND: [
+              { executionStatus: 'done' },
+              { OR: [{ approvalStatus: 'approved' }, { context: 'personal' }] },
+            ],
+          },
+        },
+        include: {
+          parentTask: {
+            select: {
+              id: true,
+              groupId: true,
+              parentTaskId: true,
+              parentTask: { select: { id: true, groupId: true } },
+            },
+          },
+        },
+        take: 100,
+      });
+
+      for (const t of upcoming) {
+        const recipientId = t.context === 'personal' ? t.ownerId : t.assignedTo;
+        if (!recipientId) continue;
+
+        const dedupKey = `${t.id}:${dateKey}`;
+        if (this.sentDeadlineReminders.has(dedupKey)) continue;
+        this.sentDeadlineReminders.add(dedupKey);
+
+        const dueStr = t.dueDate
+          ? t.dueDate.toLocaleDateString('vi-VN')
+          : '';
+        const groupId =
+          t.groupId ||
+          t.parentTask?.groupId ||
+          t.parentTask?.parentTask?.groupId ||
+          null;
+        const projectId =
+          t.parentTask?.parentTaskId ||
+          t.parentTask?.parentTask?.id ||
+          null;
+
+        const link =
+          t.context === 'group' && groupId
+            ? this.buildGroupTaskLink(groupId, {
+                projectId,
+                subtaskId: t.parentTaskId,
+                taskId: t.id,
+              })
+            : '/dashboard';
+
+        await this.sendNotification({
+          userId: recipientId,
+          triggerType: 'TASK_DUE_SOON',
+          title: 'Sắp đến hạn công việc',
+          message: `Công việc "${t.title}" sắp đến hạn hoàn thành (${dueStr}).`,
+          entityType: 'task',
+          entityId: t.id,
+          link,
+        });
+      }
+    } catch (err) {
+      this.logger.warn(`Deadline reminder cron error: ${err}`);
+    } finally {
+      this.isRemindingDeadlines = false;
+    }
   }
 }

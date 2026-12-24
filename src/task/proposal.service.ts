@@ -12,12 +12,6 @@ import { CreateProposalDto, ReviewProposalDto } from './dto/index.js';
 const NOTIFICATION_SERVICE_URL =
   process.env.NOTIFICATION_SERVICE_URL || 'http://localhost:3040';
 
-/**
- * Service handling task proposals:
- * Staff can propose new tasks (subtask or individual) for owner approval.
- * Owner reviews and approves/rejects proposals.
- * Approved proposals automatically create the corresponding task.
- */
 @Injectable()
 export class ProposalService {
   private readonly logger = new Logger(ProposalService.name);
@@ -27,9 +21,26 @@ export class ProposalService {
     private readonly groupAccess: GroupAccessService,
   ) {}
 
-  // ============================================================
-  // Notification Helper
-  // ============================================================
+  private normalizeProposalType(raw: string): 'subtask' | 'individual' {
+    if (raw === 'new_subtask' || raw === 'subtask') return 'subtask';
+    if (raw === 'new_individual' || raw === 'individual') return 'individual';
+    throw new BadRequestException(`Loại đề xuất không hợp lệ: ${raw}`);
+  }
+
+  private buildDeepLink(
+    groupId: string,
+    params?: { projectId?: string | null; subtaskId?: string | null; taskId?: string | null },
+  ): string {
+    const qs = new URLSearchParams();
+    if (params?.projectId) qs.set('projectId', params.projectId);
+    if (params?.subtaskId) qs.set('subtaskId', params.subtaskId);
+    if (params?.taskId) qs.set('taskId', params.taskId);
+    const query = qs.toString();
+    return query
+      ? `/dashboard/groups/${groupId}?${query}`
+      : `/dashboard/groups/${groupId}`;
+  }
+
   private async sendNotification(payload: {
     userId: string;
     triggerType: string;
@@ -71,39 +82,60 @@ export class ProposalService {
    * Create a new task proposal
    */
   async createProposal(dto: CreateProposalDto) {
-    await this.groupAccess.assertGroupMember(dto.proposedBy, dto.groupId);
+    if (!dto.proposedBy) {
+      throw new BadRequestException('proposedBy is required');
+    }
+    const groupInfo = await this.groupAccess.assertGroupMember(
+      dto.proposedBy,
+      dto.groupId,
+    );
+
+    const normalizedType = this.normalizeProposalType(dto.proposalType);
+    const targetParentId = dto.parentTaskId || dto.targetParentId || null;
+
+    let resolvedProjectId: string | null = null;
+    if (targetParentId) {
+      const parent = await this.prisma.task.findUnique({
+        where: { id: targetParentId },
+        select: { id: true, groupId: true, taskType: true, parentTaskId: true, deletedAt: true },
+      });
+      if (!parent || parent.deletedAt !== null || parent.groupId !== dto.groupId) {
+        throw new BadRequestException('Dự án hoặc hạng mục cha không hợp lệ trong nhóm này');
+      }
+      if (normalizedType === 'subtask' && parent.taskType !== 'group') {
+        throw new BadRequestException('Đề xuất Task chung phải gắn với một Dự án');
+      }
+      if (normalizedType === 'individual' && parent.taskType !== 'subtask') {
+        throw new BadRequestException('Đề xuất Task cá nhân phải gắn với một Task chung');
+      }
+      resolvedProjectId =
+        parent.taskType === 'group' ? parent.id : parent.parentTaskId;
+    }
+
     const proposal = await this.prisma.taskProposal.create({
       data: {
         groupId: dto.groupId,
         proposedBy: dto.proposedBy,
-        title: dto.title,
-        description: dto.description,
-        proposalType: dto.proposalType,
+        title: dto.title.trim(),
+        description: dto.description?.trim() || null,
+        proposalType: normalizedType,
+        parentTaskId: targetParentId,
         status: 'pending',
       },
     });
 
-    // Fetch group to get ownerId for notification
-    const group = await this.prisma.task.findFirst({
-      where: {
-        groupId: dto.groupId,
-        taskType: 'group',
-        deletedAt: null,
-      },
-      select: { ownerId: true },
-    });
-
-    if (group?.ownerId) {
-      // Notify owner about new task proposal
+    if (groupInfo.ownerId && groupInfo.ownerId !== dto.proposedBy) {
       await this.sendNotification({
-        userId: group.ownerId,
+        userId: groupInfo.ownerId,
         triggerType: 'TASK_PROPOSAL_RECEIVED',
-        title: 'Đề xuất task mới',
-        message: `Có đề xuất task "${dto.title}" từ thành viên trong nhóm`,
+        title: 'Có đề xuất công việc mới',
+        message: `Thành viên vừa đề xuất ${
+          normalizedType === 'subtask' ? 'hạng mục' : 'công việc'
+        }: "${proposal.title}"`,
         entityType: 'task_proposal',
         entityId: proposal.id,
         actorId: dto.proposedBy,
-        link: `/dashboard/groups/${dto.groupId}`,
+        link: this.buildDeepLink(dto.groupId, { projectId: resolvedProjectId }),
       });
     }
 
@@ -115,7 +147,7 @@ export class ProposalService {
    */
   async getProposalsByGroup(userId: string, groupId: string, status?: string) {
     await this.groupAccess.assertGroupMember(userId, groupId);
-    const where: any = { groupId };
+    const where: Record<string, unknown> = { groupId };
     if (status) {
       where.status = status;
     }
@@ -161,44 +193,47 @@ export class ProposalService {
    * Only group owner can review proposals.
    * If approved, creates the corresponding task automatically.
    */
-  async reviewProposal(
-    proposalId: string,
-    dto: ReviewProposalDto,
-  ) {
+  async reviewProposal(proposalId: string, dto: ReviewProposalDto) {
+    if (!dto.reviewedBy) {
+      throw new BadRequestException('reviewedBy is required');
+    }
+    const decision = dto.decision || dto.action;
+    if (decision !== 'approved' && decision !== 'rejected') {
+      throw new BadRequestException('decision phải là approved hoặc rejected');
+    }
+
     const proposal = await this.prisma.taskProposal.findUnique({
       where: { id: proposalId },
     });
 
     if (!proposal) {
-      throw new NotFoundException('Proposal not found');
+      throw new NotFoundException('Không tìm thấy đề xuất công việc');
     }
 
     await this.groupAccess.assertGroupOwner(dto.reviewedBy, proposal.groupId);
 
     if (proposal.status !== 'pending') {
-      throw new BadRequestException('Proposal has already been reviewed');
+      throw new BadRequestException('Đề xuất này đã được xét duyệt trước đó');
     }
 
-    if (dto.decision === 'rejected') {
-      // Reject the proposal
+    if (decision === 'rejected') {
       const updated = await this.prisma.taskProposal.update({
         where: { id: proposalId },
         data: {
           status: 'rejected',
           reviewedBy: dto.reviewedBy,
           reviewedAt: new Date(),
-          feedback: dto.feedback,
+          feedback: dto.feedback?.trim() || null,
         },
       });
 
-      // Notify proposer about rejection
       await this.sendNotification({
         userId: proposal.proposedBy,
         triggerType: 'TASK_PROPOSAL_REJECTED',
-        title: 'Đề xuất task bị từ chối',
-        message: dto.feedback
-          ? `Đề xuất "${proposal.title}" đã bị từ chối. Lý do: ${dto.feedback}`
-          : `Đề xuất "${proposal.title}" đã bị từ chối`,
+        title: 'Đề xuất công việc bị từ chối',
+        message: dto.feedback?.trim()
+          ? `Đề xuất "${proposal.title}" đã bị từ chối. Lý do: ${dto.feedback.trim()}`
+          : `Đề xuất "${proposal.title}" đã bị từ chối.`,
         entityType: 'task_proposal',
         entityId: proposalId,
         actorId: dto.reviewedBy,
@@ -208,116 +243,171 @@ export class ProposalService {
       return updated;
     }
 
-    // Approved - create the corresponding task
-    if (dto.decision === 'approved') {
-      // Find a group task to attach to
-      const groupTask = await this.prisma.task.findFirst({
-        where: {
-          groupId: proposal.groupId,
-          taskType: 'group',
-          deletedAt: null,
-        },
-      });
+    const normalizedType = this.normalizeProposalType(proposal.proposalType);
+    let resultTask: { id: string } | null = null;
+    let notifyLink = `/dashboard/groups/${proposal.groupId}`;
+
+    if (normalizedType === 'subtask') {
+      const groupTask = proposal.parentTaskId
+        ? await this.prisma.task.findFirst({
+            where: {
+              id: proposal.parentTaskId,
+              groupId: proposal.groupId,
+              taskType: 'group',
+              deletedAt: null,
+            },
+          })
+        : await this.prisma.task.findFirst({
+            where: {
+              groupId: proposal.groupId,
+              taskType: 'group',
+              deletedAt: null,
+            },
+            orderBy: { createdAt: 'asc' },
+          });
 
       if (!groupTask) {
         throw new BadRequestException(
-          'No group task found to attach the proposed task to',
+          'Không tìm thấy Dự án để gắn Task chung được đề xuất. Hãy tạo Dự án trước.',
         );
       }
 
-      let resultTask: any;
+      const existingSubtasks = await this.prisma.task.findMany({
+        where: {
+          parentTaskId: groupTask.id,
+          taskType: 'subtask',
+          deletedAt: null,
+        },
+        orderBy: { orderIndex: 'desc' },
+        take: 1,
+      });
+      const nextOrderIndex = (existingSubtasks[0]?.orderIndex ?? 0) + 1;
 
-      if (proposal.proposalType === 'subtask') {
-        // Create subtask under the group task
-        const existingSubtasks = await this.prisma.task.findMany({
-          where: {
-            parentTaskId: groupTask.id,
-            taskType: 'subtask',
-            deletedAt: null,
-          },
-          orderBy: { orderIndex: 'desc' },
-          take: 1,
-        });
-        const nextOrderIndex = (existingSubtasks[0]?.orderIndex ?? 0) + 1;
+      resultTask = await this.prisma.task.create({
+        data: {
+          title: proposal.title,
+          description: proposal.description,
+          context: 'group',
+          taskType: 'subtask',
+          ownerId: dto.reviewedBy,
+          groupId: proposal.groupId,
+          parentTaskId: groupTask.id,
+          requiresEvidence: false,
+          orderIndex: nextOrderIndex,
+          executionStatus: 'todo',
+          createdBy: proposal.proposedBy,
+        },
+      });
 
-        resultTask = await this.prisma.task.create({
-          data: {
-            title: proposal.title,
-            description: proposal.description,
-            context: 'group',
-            taskType: 'subtask',
-            ownerId: dto.reviewedBy,
-            groupId: proposal.groupId,
-            parentTaskId: groupTask.id,
-            requiresEvidence: false,
-            orderIndex: nextOrderIndex,
-            executionStatus: 'todo',
-            createdBy: proposal.proposedBy,
-          },
-        });
-      } else if (proposal.proposalType === 'individual') {
-        // For individual task proposals, we need a parent subtask
-        // Find the first available subtask
-        const subtask = await this.prisma.task.findFirst({
-          where: {
-            groupId: proposal.groupId,
-            taskType: 'subtask',
-            deletedAt: null,
-          },
-          orderBy: { createdAt: 'asc' },
-        });
+      notifyLink = this.buildDeepLink(proposal.groupId, {
+        projectId: groupTask.id,
+        subtaskId: resultTask.id,
+      });
+    } else {
+      const subtask = proposal.parentTaskId
+        ? await this.prisma.task.findFirst({
+            where: {
+              id: proposal.parentTaskId,
+              groupId: proposal.groupId,
+              taskType: 'subtask',
+              deletedAt: null,
+            },
+          })
+        : await this.prisma.task.findFirst({
+            where: {
+              groupId: proposal.groupId,
+              taskType: 'subtask',
+              deletedAt: null,
+            },
+            orderBy: { createdAt: 'asc' },
+          });
 
-        if (!subtask) {
-          throw new BadRequestException(
-            'No subtask found. Create a subtask first before approving an individual task proposal.',
-          );
+      if (!subtask) {
+        throw new BadRequestException(
+          'Không tìm thấy Task chung (hạng mục cha). Vui lòng tạo Task chung trước khi duyệt Task cá nhân.',
+        );
+      }
+
+      resultTask = await this.prisma.$transaction(async (tx) => {
+        if (subtask.parentTaskId) {
+          await tx.projectMember.upsert({
+            where: {
+              projectId_userId: {
+                projectId: subtask.parentTaskId,
+                userId: proposal.proposedBy,
+              },
+            },
+            create: {
+              projectId: subtask.parentTaskId,
+              userId: proposal.proposedBy,
+              addedBy: dto.reviewedBy!,
+            },
+            update: {},
+          });
         }
 
-        resultTask = await this.prisma.task.create({
+        await tx.subtaskMember.upsert({
+          where: {
+            subtaskId_userId: {
+              subtaskId: subtask.id,
+              userId: proposal.proposedBy,
+            },
+          },
+          create: {
+            subtaskId: subtask.id,
+            userId: proposal.proposedBy,
+            addedBy: dto.reviewedBy!,
+          },
+          update: {},
+        });
+
+        return tx.task.create({
           data: {
             title: proposal.title,
             description: proposal.description,
             context: 'group',
             taskType: 'individual',
-            ownerId: dto.reviewedBy,
+            ownerId: dto.reviewedBy!,
             groupId: proposal.groupId,
             parentTaskId: subtask.id,
             assignedTo: proposal.proposedBy,
-            requiresEvidence: false,
+            requiresEvidence: subtask.requiresEvidence ?? false,
             executionStatus: 'todo',
             createdBy: proposal.proposedBy,
           },
         });
-      }
-
-      // Update proposal with result
-      const updated = await this.prisma.taskProposal.update({
-        where: { id: proposalId },
-        data: {
-          status: 'approved',
-          reviewedBy: dto.reviewedBy,
-          reviewedAt: new Date(),
-          feedback: dto.feedback,
-          resultTaskId: resultTask?.id,
-        },
-        include: { resultTask: true },
       });
 
-      // Notify proposer about approval
-      await this.sendNotification({
-        userId: proposal.proposedBy,
-        triggerType: 'TASK_PROPOSAL_APPROVED',
-        title: 'Đề xuất task được phê duyệt',
-        message: `Đề xuất "${proposal.title}" đã được duyệt và tạo thành task`,
-        entityType: 'task',
-        entityId: resultTask?.id,
-        actorId: dto.reviewedBy,
-        link: `/dashboard/groups/${proposal.groupId}`,
+      notifyLink = this.buildDeepLink(proposal.groupId, {
+        projectId: subtask.parentTaskId,
+        subtaskId: subtask.id,
+        taskId: resultTask.id,
       });
-
-      return updated;
     }
 
-    throw new BadRequestException('Invalid decision');
+    const updated = await this.prisma.taskProposal.update({
+      where: { id: proposalId },
+      data: {
+        status: 'approved',
+        reviewedBy: dto.reviewedBy,
+        reviewedAt: new Date(),
+        feedback: dto.feedback?.trim() || null,
+        resultTaskId: resultTask?.id,
+      },
+      include: { resultTask: true },
+    });
+
+    await this.sendNotification({
+      userId: proposal.proposedBy,
+      triggerType: 'TASK_PROPOSAL_APPROVED',
+      title: 'Đề xuất công việc được phê duyệt',
+      message: `Đề xuất "${proposal.title}" của bạn đã được duyệt và đưa vào bảng công việc.`,
+      entityType: 'task',
+      entityId: resultTask?.id,
+      actorId: dto.reviewedBy,
+      link: notifyLink,
+    });
+
+    return updated;
   }
 }

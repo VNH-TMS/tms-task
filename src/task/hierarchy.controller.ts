@@ -157,6 +157,21 @@ export class HierarchyController {
     return this.hierarchyService.getGroupTaskTree(groupTaskId, userId);
   }
 
+  @Get('group-tasks/:id/stats')
+  @ApiOperation({
+    summary: 'Get Project Statistics & Deadline Health',
+  })
+  @ApiHeader({ name: 'x-user-id', required: true })
+  async getProjectStats(
+    @Headers('x-user-id') userId: string | undefined,
+    @Param('id') groupTaskId: string,
+  ) {
+    if (!userId) {
+      throw new UnauthorizedException('x-user-id header is required');
+    }
+    return this.hierarchyService.getProjectStatistics(groupTaskId, userId);
+  }
+
   /**
    * Get all subtasks for a group task
    * GET /tasks/hierarchy/group-tasks/:id/subtasks

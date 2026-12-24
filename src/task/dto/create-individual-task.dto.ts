@@ -1,18 +1,13 @@
-import { IsString, IsOptional, IsBoolean } from 'class-validator';
+import { IsString, IsOptional, IsBoolean, IsDateString, ValidateIf } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
-/**
- * DTO for creating an Individual Task (Level 3: Specific Work)
- * Individual Task is a child of Subtask, assigned to a specific staff member
- * Requires approval from group owner when completed
- */
 export class CreateIndividualTaskDto {
   @ApiProperty({
     description: 'Individual task title',
     example: 'Lấy thông tin khách hàng',
   })
   @IsString()
-  title: string;
+  title!: string;
 
   @ApiPropertyOptional({
     description: 'Detailed description',
@@ -27,14 +22,15 @@ export class CreateIndividualTaskDto {
     example: '550e8400-e29b-41d4-a716-446655440000',
   })
   @IsString()
-  subtaskId: string;
+  subtaskId!: string;
 
-  @ApiProperty({
+  @ApiPropertyOptional({
     description: 'Staff user ID to assign this task to',
     example: '660e8400-e29b-41d4-a716-446655440000',
   })
   @IsString()
-  assignedTo: string;
+  @IsOptional()
+  assignedTo?: string;
 
   @ApiPropertyOptional({
     description: 'Whether this task requires evidence (images/files) before completion',
@@ -43,4 +39,12 @@ export class CreateIndividualTaskDto {
   @IsBoolean()
   @IsOptional()
   requiresEvidence?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'Due date (ISO 8601)',
+  })
+  @ValidateIf((_, value) => value !== null && value !== undefined && value !== '')
+  @IsDateString()
+  @IsOptional()
+  dueDate?: string | null;
 }

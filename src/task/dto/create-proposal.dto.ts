@@ -3,26 +3,30 @@ import { IsNotEmpty, IsString, IsOptional, IsIn, IsUUID } from 'class-validator'
 export class CreateProposalDto {
   @IsNotEmpty()
   @IsUUID()
-  groupId: string;
+  groupId!: string;
 
-  @IsNotEmpty()
+  @IsOptional()
   @IsUUID()
-  proposedBy: string;
+  proposedBy?: string;
 
   @IsNotEmpty()
   @IsString()
-  title: string;
+  title!: string;
 
   @IsOptional()
   @IsString()
   description?: string;
 
   @IsNotEmpty()
-  @IsIn(['subtask', 'individual'])
-  proposalType: string;
+  @IsIn(['subtask', 'individual', 'new_subtask', 'new_individual'])
+  proposalType!: string;
 
-  // Optional: parent task id for individual task proposals
+  // Target projectId (for subtask proposal) or subtaskId (for individual task proposal)
   @IsOptional()
   @IsUUID()
   parentTaskId?: string;
+
+  @IsOptional()
+  @IsUUID()
+  targetParentId?: string;
 }

@@ -1,5 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsDateString, IsOptional, IsString, MaxLength, MinLength, ValidateIf } from 'class-validator';
 
 export class UpdatePersonalTaskDto {
   @ApiPropertyOptional({
@@ -21,4 +21,13 @@ export class UpdatePersonalTaskDto {
   @IsOptional()
   @IsString()
   description?: string;
+
+  @ApiPropertyOptional({
+    description: 'Hạn hoàn thành (ISO 8601 hoặc null để xóa hạn)',
+    example: '2026-12-31T17:00:00.000Z',
+  })
+  @ValidateIf((_, value) => value !== null && value !== undefined && value !== '')
+  @IsDateString()
+  @IsOptional()
+  dueDate?: string | null;
 }

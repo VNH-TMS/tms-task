@@ -15,7 +15,15 @@ interface MemberRemovedEvent {
   removedAt?: string;
 }
 
+interface OwnershipTransferredEvent {
+  groupId: string;
+  previousOwnerId: string;
+  newOwnerId: string;
+  transferredAt?: string;
+}
+
 const CHANNEL_MEMBER_REMOVED = 'group.member.removed';
+const CHANNEL_OWNERSHIP_TRANSFERRED = 'group.ownership.transferred';
 const NOTIFICATION_SERVICE_URL =
   process.env.NOTIFICATION_SERVICE_URL || 'http://localhost:3040';
 
@@ -57,16 +65,24 @@ export class GroupEventsSubscriberService
     });
 
     this.subscriber.on('message', (channel: string, rawMessage: string) => {
-      if (channel !== CHANNEL_MEMBER_REMOVED) return;
-      void this.handleMemberRemovedMessage(rawMessage);
+      if (channel === CHANNEL_MEMBER_REMOVED) {
+        void this.handleMemberRemovedMessage(rawMessage);
+      } else if (channel === CHANNEL_OWNERSHIP_TRANSFERRED) {
+        void this.handleOwnershipTransferredMessage(rawMessage);
+      }
     });
 
     try {
-      await this.subscriber.subscribe(CHANNEL_MEMBER_REMOVED);
-      this.logger.log(`Subscribed to Redis channel "${CHANNEL_MEMBER_REMOVED}"`);
+      await this.subscriber.subscribe(
+        CHANNEL_MEMBER_REMOVED,
+        CHANNEL_OWNERSHIP_TRANSFERRED,
+      );
+      this.logger.log(
+        `Subscribed to Redis channels "${CHANNEL_MEMBER_REMOVED}", "${CHANNEL_OWNERSHIP_TRANSFERRED}"`,
+      );
     } catch (err) {
       this.logger.error(
-        `Failed to subscribe to "${CHANNEL_MEMBER_REMOVED}": ${err}`,
+        `Failed to subscribe to group Redis channels: ${err}`,
       );
     }
   }
@@ -110,6 +126,43 @@ export class GroupEventsSubscriberService
     } catch (err) {
       this.logger.error(
         `Failed reclaiming tasks on member removal (group=${groupId}, user=${userId}): ${err}`,
+      );
+    }
+  }
+
+  private async handleOwnershipTransferredMessage(
+    rawMessage: string,
+  ): Promise<void> {
+    let payload: OwnershipTransferredEvent;
+    try {
+      payload = JSON.parse(rawMessage) as OwnershipTransferredEvent;
+    } catch (err) {
+      this.logger.warn(
+        `Invalid JSON on ${CHANNEL_OWNERSHIP_TRANSFERRED}: ${err}`,
+      );
+      return;
+    }
+
+    const { groupId, newOwnerId } = payload;
+    if (!groupId || !newOwnerId) return;
+
+    try {
+      const updated = await this.prisma.task.updateMany({
+        where: {
+          deletedAt: null,
+          context: 'group',
+          groupId,
+        },
+        data: {
+          ownerId: newOwnerId,
+        },
+      });
+      this.logger.log(
+        `Processed ${CHANNEL_OWNERSHIP_TRANSFERRED} (group=${groupId}, newOwner=${newOwnerId}): transferred ownerId on ${updated.count} group task(s)`,
+      );
+    } catch (err) {
+      this.logger.error(
+        `Failed updating task ownerId on ownership transfer (group=${groupId}): ${err}`,
       );
     }
   }

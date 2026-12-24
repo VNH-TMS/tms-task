@@ -31,6 +31,7 @@ export class TaskService {
       data: {
         title: dto.title,
         description: dto.description ?? null,
+        dueDate: dto.dueDate ? new Date(dto.dueDate) : null,
         context: 'personal',
         taskType: 'individual',
         ownerId: userId,
@@ -134,6 +135,9 @@ export class TaskService {
         ...(dto.title !== undefined ? { title: dto.title } : {}),
         ...(dto.description !== undefined
           ? { description: dto.description }
+          : {}),
+        ...(dto.dueDate !== undefined
+          ? { dueDate: dto.dueDate ? new Date(dto.dueDate) : null }
           : {}),
         updatedBy: userId,
       },

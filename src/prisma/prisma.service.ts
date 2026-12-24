@@ -61,4 +61,8 @@ export class PrismaService implements OnModuleInit, OnModuleDestroy {
   get $transaction() {
     return this.client.$transaction.bind(this.client);
   }
+
+  get $queryRaw() {
+    return this.client.$queryRaw.bind(this.client);
+  }
 }

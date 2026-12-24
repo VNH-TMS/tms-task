@@ -153,7 +153,7 @@ export class HierarchyController {
   @ApiOperation({
     summary: 'Get Group Task Tree',
     description:
-      'Get complete 3-tier hierarchy: Group Task → Subtasks → Individual Tasks',
+      'Get complete 3-tier hierarchy: Group Task → Subtasks → Individual Tasks. Pass ?slim=1 to omit multi-MB base64 evidence payloads.',
   })
   @ApiHeader({ name: 'x-user-id', required: true })
   @ApiResponse({ status: 200, description: 'Hierarchy tree retrieved successfully' })
@@ -161,11 +161,13 @@ export class HierarchyController {
   async getGroupTaskTree(
     @Headers('x-user-id') userId: string | undefined,
     @Param('id') groupTaskId: string,
+    @Query('slim') slim?: string,
   ) {
     if (!userId) {
       throw new UnauthorizedException('x-user-id header is required');
     }
-    return this.hierarchyService.getGroupTaskTree(groupTaskId, userId);
+    const isSlim = slim === '1' || slim === 'true';
+    return this.hierarchyService.getGroupTaskTree(groupTaskId, userId, isSlim);
   }
 
   @Get('group-tasks/:id/stats')

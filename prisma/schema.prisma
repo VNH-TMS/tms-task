@@ -113,6 +113,8 @@ model Task {
   @@index([invitationId], map: "idx_tasks_invitation_id")
   @@index([startDate], map: "idx_tasks_start_date")
   @@index([dueDate], map: "idx_tasks_due_date")
+  @@index([parentTaskId, taskType, deletedAt, createdAt], map: "idx_tasks_kanban_children")
+  @@index([groupId, taskType, deletedAt, createdAt(sort: Desc)], map: "idx_tasks_kanban_projects")
   @@map("tasks")
 }
 
@@ -136,6 +138,7 @@ model UnassignedTask {
   @@index([previousAssigneeId], map: "idx_unassigned_previous_assignee")
   @@index([reassignedTo], map: "idx_unassigned_reassigned_to")
   @@index([createdAt(sort: Desc)], map: "idx_unassigned_created_at")
+  @@index([taskId, reassignedTo, createdAt(sort: Desc)], map: "idx_unassigned_task_active")
   @@map("unassigned_tasks")
 }
 

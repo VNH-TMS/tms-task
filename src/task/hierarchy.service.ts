@@ -143,10 +143,34 @@ export class HierarchyService {
         parentTaskId: null,
         ...this.notDeleted(),
       },
-      include: {
+      select: {
+        id: true,
+        title: true,
+        description: true,
+        context: true,
+        taskType: true,
+        ownerId: true,
+        groupId: true,
+        parentTaskId: true,
+        executionStatus: true,
+        orderIndex: true,
+        startDate: true,
+        dueDate: true,
+        createdBy: true,
+        updatedBy: true,
+        createdAt: true,
+        updatedAt: true,
         childTasks: {
           where: { ...this.notDeleted() },
           orderBy: { orderIndex: 'asc' },
+          select: {
+            id: true,
+            title: true,
+            executionStatus: true,
+            orderIndex: true,
+            startDate: true,
+            dueDate: true,
+          },
         },
       },
       orderBy: { createdAt: 'desc' },
@@ -400,11 +424,30 @@ export class HierarchyService {
   }
 
   /**
-   * Get full hierarchy tree for a group task
+   * Get full hierarchy tree for a group task in 2 indexed queries (O(N) assembly).
+   * When slim=true, omits multi-MB base64 evidenceUrl blobs from Postgres TOAST while preserving hasEvidence & external links.
    */
-  async getGroupTaskTree(groupTaskId: string, userId: string) {
+  async getGroupTaskTree(groupTaskId: string, userId: string, slim = false) {
     const groupTask = await this.prisma.task.findUnique({
       where: { id: groupTaskId, ...this.notDeleted() },
+      select: {
+        id: true,
+        title: true,
+        description: true,
+        context: true,
+        taskType: true,
+        ownerId: true,
+        groupId: true,
+        parentTaskId: true,
+        executionStatus: true,
+        orderIndex: true,
+        startDate: true,
+        dueDate: true,
+        createdBy: true,
+        updatedBy: true,
+        createdAt: true,
+        updatedAt: true,
+      },
     });
 
     if (!groupTask) {
@@ -415,39 +458,170 @@ export class HierarchyService {
       await this.groupAccess.assertGroupMember(userId, groupTask.groupId);
     }
 
-    // Get all subtasks (excluding soft-deleted)
+    // Get all subtasks (excluding soft-deleted, without reading TOAST evidenceUrl)
     const subtasks = await this.prisma.task.findMany({
       where: {
         parentTaskId: groupTaskId,
         taskType: 'subtask',
         ...this.notDeleted(),
       },
-      orderBy: { orderIndex: 'asc' },
+      select: {
+        id: true,
+        title: true,
+        description: true,
+        context: true,
+        taskType: true,
+        ownerId: true,
+        groupId: true,
+        parentTaskId: true,
+        executionStatus: true,
+        requiresEvidence: true,
+        orderIndex: true,
+        startDate: true,
+        dueDate: true,
+        createdBy: true,
+        updatedBy: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+      orderBy: [{ orderIndex: 'asc' }, { createdAt: 'asc' }],
     });
 
-    // Get all individual tasks for these subtasks (excluding soft-deleted)
+    if (subtasks.length === 0) {
+      return { ...groupTask, subtasks: [] };
+    }
+
     const subtaskIds = subtasks.map((s) => s.id);
+
+    if (slim) {
+      const [rawTasks, evidenceMeta] = await Promise.all([
+        this.prisma.task.findMany({
+          where: {
+            parentTaskId: { in: subtaskIds },
+            taskType: 'individual',
+            ...this.notDeleted(),
+          },
+          select: {
+            id: true,
+            title: true,
+            description: true,
+            context: true,
+            taskType: true,
+            ownerId: true,
+            groupId: true,
+            parentTaskId: true,
+            assignedTo: true,
+            executionStatus: true,
+            approvalStatus: true,
+            approvalFeedback: true,
+            approvalReviewedBy: true,
+            approvalReviewedAt: true,
+            requiresEvidence: true,
+            importBatchId: true,
+            invitationId: true,
+            orderIndex: true,
+            startDate: true,
+            dueDate: true,
+            createdBy: true,
+            updatedBy: true,
+            createdAt: true,
+            updatedAt: true,
+            unassignedEntries: {
+              where: { reassignedTo: null },
+              orderBy: { createdAt: 'desc' },
+              take: 1,
+              select: {
+                id: true,
+                reason: true,
+                previousAssigneeId: true,
+                createdAt: true,
+              },
+            },
+          },
+          orderBy: { createdAt: 'asc' },
+        }),
+        this.prisma.$queryRaw<Array<{ id: string; slimUrl: string | null }>>`
+          SELECT id,
+                 CASE WHEN left(evidence_url, 5) = 'data:' THEN NULL ELSE evidence_url END AS "slimUrl"
+          FROM tasks
+          WHERE parent_task_id = ANY(${subtaskIds}::uuid[])
+            AND task_type = 'individual'
+            AND deleted_at IS NULL
+            AND evidence_url IS NOT NULL
+        `,
+      ]);
+
+      const evidenceMap = new Map<string, string | null>();
+      for (const row of evidenceMeta) {
+        evidenceMap.set(row.id, row.slimUrl);
+      }
+
+      const byParent = new Map<string, Array<Record<string, unknown>>>();
+      for (const task of rawTasks) {
+        const pid = task.parentTaskId;
+        if (!pid) continue;
+        const hasEvidence = evidenceMap.has(task.id);
+        const enriched = {
+          ...task,
+          hasEvidence,
+          evidenceUrl: hasEvidence ? evidenceMap.get(task.id) ?? null : null,
+        };
+        const bucket = byParent.get(pid);
+        if (bucket) bucket.push(enriched);
+        else byParent.set(pid, [enriched]);
+      }
+
+      return {
+        ...groupTask,
+        subtasks: subtasks.map((subtask) => ({
+          ...subtask,
+          individualTasks: byParent.get(subtask.id) ?? [],
+        })),
+      };
+    }
+
     const individualTasks = await this.prisma.task.findMany({
       where: {
         parentTaskId: { in: subtaskIds },
         taskType: 'individual',
         ...this.notDeleted(),
       },
+      include: {
+        unassignedEntries: {
+          where: { reassignedTo: null },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: {
+            id: true,
+            reason: true,
+            previousAssigneeId: true,
+            createdAt: true,
+          },
+        },
+      },
       orderBy: { createdAt: 'asc' },
     });
 
-    // Build tree structure
-    const tree = {
+    const byParent = new Map<string, Array<Record<string, unknown>>>();
+    for (const task of individualTasks) {
+      const pid = task.parentTaskId;
+      if (!pid) continue;
+      const enriched = {
+        ...task,
+        hasEvidence: Boolean(task.evidenceUrl),
+      };
+      const bucket = byParent.get(pid);
+      if (bucket) bucket.push(enriched);
+      else byParent.set(pid, [enriched]);
+    }
+
+    return {
       ...groupTask,
       subtasks: subtasks.map((subtask) => ({
         ...subtask,
-        individualTasks: individualTasks.filter(
-          (task) => task.parentTaskId === subtask.id,
-        ),
+        individualTasks: byParent.get(subtask.id) ?? [],
       })),
     };
-
-    return tree;
   }
 
   /**

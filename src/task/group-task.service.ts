@@ -1,4 +1,4 @@
-import {
+﻿import {
   Injectable,
   Logger,
   NotFoundException,
@@ -846,162 +846,35 @@ export class GroupTaskService {
     const ExcelJS = await import('exceljs').then((m) => m.default ?? m);
     const workbook = new ExcelJS.Workbook();
     await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
-
-    // ✅ (a) Parser chỉ đọc sheet "Dữ liệu" (data sheet)
     const sheet = workbook.getWorksheet('Dữ liệu') || workbook.worksheets[0];
-    if (!sheet) {
-      throw new BadRequestException('File Excel không có sheet nào');
-    }
-
-    const rows: BulkImportGroupTaskRowDto[] = [];
-    const errors: ImportRowError[] = [];
-    let dataRowCount = 0;
-
-    sheet.eachRow((row, rowNumber) => {
-      if (rowNumber === 1) return; // skip header
-
-      // ✅ (d) Dùng cell.text thay String(cell.value), kể cả điều kiện dòng trống
-      const cellA = row.getCell(1);
-      const cellB = row.getCell(2);
-      const cellC = row.getCell(3);
-      const cellD = row.getCell(4);
-      const cellE = row.getCell(5);
-
-      const textA = (cellA.text ?? '').trim();
-      const textB = (cellB.text ?? '').trim();
-      const textC = (cellC.text ?? '').trim();
-      const textD = (cellD.text ?? '').trim();
-      const textE = (cellE.text ?? '').trim();
-
-      // ✅ Skip completely empty rows (all cells empty)
-      if (!textA && !textB && !textC && !textD && !textE) {
-        return; // Skip empty row silently, don't count toward limit
-      }
-
-      // ✅ (b) Dùng tiền tố cố định + startsWith, không dùng includes()
-      // Skip comment/instruction rows using fixed prefixes from template
-      if (
-        textA.startsWith('⬆') ||
-        textA.startsWith('⚠️')
-      ) {
-        return; // Skip comment row silently, don't count toward limit
-      }
-
-      // Now count as data row
-      dataRowCount++;
-
-      if (dataRowCount > 100) {
-        errors.push({
-          row: rowNumber,
-          message: 'Vượt quá giới hạn 100 dòng. Các dòng sau bị bỏ qua.',
-        });
-        return;
-      }
-
-      // ✅ (c) Dòng còn placeholder mẫu từ template — chỉ so sánh bằng chính xác
-      const TEMPLATE_PLACEHOLDERS = [
-        '[Tên dự án của bạn]',
-        '[username staff]',
-      ];
-      const foundPlaceholder = [textA, textB, textC, textD, textE].find(
-        (text) => TEMPLATE_PLACEHOLDERS.includes(text)
-      );
-      if (foundPlaceholder) {
-        errors.push({
-          row: rowNumber,
-          message: `Dòng chứa placeholder mẫu "${foundPlaceholder}". Vui lòng thay bằng dữ liệu thật hoặc xóa dòng này.`,
-        });
-        return;
-      }
-
-      // Parse columns
-      const projectName = textA;
-      const taskChungTitle = textB || undefined;
-      const taskCaNhanTitle = textC || undefined;
-      const staffUsername = textD || undefined;
-      const evidenceRaw = textE.toLowerCase();
-
-      // Validate: projectName bắt buộc
-      if (!projectName) {
-        errors.push({
-          row: rowNumber,
-          message: 'Tên dự án (cột A) không được để trống',
-        });
-        return;
-      }
-      if (projectName.length > 255) {
-        errors.push({
-          row: rowNumber,
-          message: `Tên dự án quá dài (${projectName.length}/255 ký tự)`,
-        });
-        return;
-      }
-
-      // Validate: đúng 1 trong 2 cột B/C có giá trị
-      const hasTaskChung = !!taskChungTitle;
-      const hasTaskCaNhan = !!taskCaNhanTitle;
-
-      if (!hasTaskChung && !hasTaskCaNhan) {
-        errors.push({
-          row: rowNumber,
-          message: 'Phải điền 1 trong 2 cột: "Task chung" (B) hoặc "Task cá nhân" (C)',
-        });
-        return;
-      }
-
-      if (hasTaskChung && hasTaskCaNhan) {
-        errors.push({
-          row: rowNumber,
-          message: 'Không được điền cả 2 cột "Task chung" (B) và "Task cá nhân" (C) cùng lúc',
-        });
-        return;
-      }
-
-      // Validate: nếu là Task cá nhân (cột C), phải có staffUsername
-      if (hasTaskCaNhan && !staffUsername) {
-        errors.push({
-          row: rowNumber,
-          message: 'Task cá nhân (cột C) phải có Staff (cột D)',
-        });
-        return;
-      }
-
-      // Validate: title length
-      const title = taskChungTitle || taskCaNhanTitle || '';
-      if (title.length > 255) {
-        errors.push({
-          row: rowNumber,
-          message: `Tiêu đề task quá dài (${title.length}/255 ký tự)`,
-        });
-        return;
-      }
-
-      // Parse requiresEvidence (chỉ áp dụng Task cá nhân)
-      let requiresEvidence = false;
-      if (hasTaskCaNhan && (evidenceRaw === 'x' || evidenceRaw === 'có' || evidenceRaw === 'co' || evidenceRaw === 'yes')) {
-        requiresEvidence = true;
-      }
-
-      const dto = new BulkImportGroupTaskRowDto();
-      dto.rowIndex = rowNumber;
-      dto.projectName = projectName;
-      dto.taskChungTitle = taskChungTitle;
-      dto.taskCaNhanTitle = taskCaNhanTitle;
-      dto.staffUsername = staffUsername;
-      dto.requiresEvidence = requiresEvidence;
-
-      rows.push(dto);
+    if (!sheet) throw new BadRequestException('File Excel không có sheet nào');
+    const headers = Array.from({ length: sheet.columnCount }, (_, i) => String(sheet.getRow(1).getCell(i + 1).text ?? '').trim().toLowerCase());
+    const seven = headers[4]?.includes('ngày bắt đầu') || headers[5]?.includes('hạn chót') || headers[6]?.includes('minh chứng') || sheet.columnCount >= 7;
+    const startCol=seven?5:0, dueCol=seven?6:0, evidenceCol=seven?7:5;
+    const rows: BulkImportGroupTaskRowDto[]=[], errors: ImportRowError[]=[]; let count=0;
+    const parseDate=(v:unknown,t:string):string|undefined=>{
+      if(v==null||!t.trim())return undefined; let y:number,m:number,d:number;
+      if(v instanceof Date&&!Number.isNaN(v.getTime())){y=v.getFullYear();m=v.getMonth()+1;d=v.getDate();}
+      else {const s=t.trim(),i=s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/),a=s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+        if(i){y=+i[1];m=+i[2];d=+i[3];} else if(a){d=+a[1];m=+a[2];y=+a[3];}
+        else if(typeof v==='number'&&Number.isFinite(v)){const x=new Date(Date.UTC(1899,11,30)+v*86400000);y=x.getUTCFullYear();m=x.getUTCMonth()+1;d=x.getUTCDate();}else return undefined;}
+      const x=new Date(Date.UTC(y,m-1,d));if(x.getUTCFullYear()!==y||x.getUTCMonth()!==m-1||x.getUTCDate()!==d)return undefined;
+      return `${String(y).padStart(4,'0')}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+    };
+    sheet.eachRow((row,n)=>{if(n===1)return;const t=(c:number)=>String(row.getCell(c).text??'').trim();
+      const projectName=t(1),taskChungTitle=t(2)||undefined,taskCaNhanTitle=t(3)||undefined,staffUsername=t(4)||undefined,st=startCol?t(startCol):'',du=dueCol?t(dueCol):'',ev=t(evidenceCol);
+      if(![projectName,taskChungTitle,taskCaNhanTitle,staffUsername,st,du,ev].some(Boolean))return;
+      if(projectName.startsWith('⬆')||projectName.startsWith('⚠️'))return;if(++count>100){errors.push({row:n,message:'Vượt quá giới hạn 100 dòng. Các dòng sau bị bỏ qua.'});return;}
+      const ph=[projectName,taskChungTitle,taskCaNhanTitle,staffUsername].find(x=>x?.startsWith('[')&&x.endsWith(']'));if(ph){errors.push({row:n,message:`Dòng chứa placeholder mẫu "${ph}".`});return;}
+      if(!projectName){errors.push({row:n,message:'Tên dự án (cột A) không được để trống'});return;}if(!taskChungTitle&&!taskCaNhanTitle){errors.push({row:n,message:'Phải điền Task chung (B) hoặc Task cá nhân (C)'});return;}if(taskCaNhanTitle&&!staffUsername){errors.push({row:n,message:'Task cá nhân (cột C) phải có Staff (cột D)'});return;}
+      if([projectName,taskChungTitle,taskCaNhanTitle].some(x=>(x?.length??0)>255)){errors.push({row:n,message:'Tên dự án hoặc tiêu đề task không được vượt quá 255 ký tự'});return;}
+      const startDate=startCol?parseDate(row.getCell(startCol).value,st):undefined,dueDate=dueCol?parseDate(row.getCell(dueCol).value,du):undefined;
+      if((st&&!startDate)||(du&&!dueDate)){errors.push({row:n,message:'Ngày không hợp lệ; dùng YYYY-MM-DD hoặc DD/MM/YYYY'});return;}if(startDate&&dueDate&&dueDate<startDate){errors.push({row:n,message:'Hạn chót phải bằng hoặc sau ngày bắt đầu'});return;}
+      const e=ev.toLowerCase();if(e&&!['có','co','yes','x','1','true','không','khong','no','0','false'].includes(e)){errors.push({row:n,message:'Giá trị Cần minh chứng không hợp lệ (Có/Không)'});return;}
+      const dto=new BulkImportGroupTaskRowDto();dto.rowIndex=n;dto.projectName=projectName;dto.taskChungTitle=taskChungTitle;dto.taskCaNhanTitle=taskCaNhanTitle;dto.staffUsername=staffUsername;dto.startDate=startDate;dto.dueDate=dueDate;dto.requiresEvidence=['có','co','yes','x','1','true'].includes(e);rows.push(dto);
     });
-
-    if (dataRowCount === 0) {
-      throw new BadRequestException(
-        'File Excel không có dữ liệu (chỉ có header hoặc trống)',
-      );
-    }
-
-    return { rows, errors };
+    if(count===0)throw new BadRequestException('File Excel không có dữ liệu (chỉ có header hoặc trống)');return{rows,errors};
   }
-
   /**
    * Shared validation + preparation logic for both preview and import.
    * Returns fully validated + enriched data ready for processing.
@@ -1167,19 +1040,15 @@ export class GroupTaskService {
             groupName,
             isNewProject,
           });
-        } else if (row.taskCaNhanTitle) {
-          // ===== CASE: TASK CÁ NHÂN (INDIVIDUAL) =====
-
-          // Sub-step 5.2.1: Check Parent Task Chung Exists
+        }
+        if (row.taskCaNhanTitle) {
+          // Flat rows specify the parent; legacy rows inherit the last parent in this project.
+          if (row.taskChungTitle) currentTaskChungId.set(projectId, `preview-subtask-${projectId}:${row.taskChungTitle.toLowerCase()}`);
           const parentTaskChungId = currentTaskChungId.get(projectId);
           if (!parentTaskChungId) {
-            previewErrors.push({
-              row: row.rowIndex,
-              message: `Chưa có Task chung nào phía trên trong dự án "${row.projectName}"`,
-            });
+            previewErrors.push({ row: row.rowIndex, message: `Chưa có Task chung nào phía trên trong dự án "${row.projectName}"` });
             continue;
           }
-
           // Sub-step 5.2.2: Lookup Staff in Keycloak
           const staffUser = await this.keycloakService.getUserByUsername(
             row.staffUsername!,
@@ -1311,6 +1180,8 @@ export class GroupTaskService {
         taskCaNhanTitle: v.row.taskCaNhanTitle,
         staffUsername: v.row.staffUsername,
         requiresEvidence: v.row.requiresEvidence ?? false,
+        startDate: v.row.startDate,
+        dueDate: v.row.dueDate,
         isMember: v.isMember ?? false,
         isNewProject: v.isNewProject,
       })),
@@ -1406,10 +1277,7 @@ export class GroupTaskService {
     const createdProjects = new Map<string, string>();
     let newProjectsCreated = 0;
     const newProjectsWithChildren = new Set<string>();
-    const createdTaskChung = new Map<
-      string,
-      { taskChungId: string; groupId: string }
-    >();
+    const createdTaskChung = new Map<string, { taskChungId: string; groupId: string }>();
     const pendingAssignments: Array<{
       taskId: string;
       groupId: string;
@@ -1520,7 +1388,8 @@ export class GroupTaskService {
 
             const { row, projectId, groupId, staffUserId, isMember } = validRow;
 
-            if (row.taskChungTitle) {
+            const parentKey = row.taskChungTitle ? `${projectId}:${row.taskChungTitle.toLowerCase()}` : projectId;
+            if (row.taskChungTitle && !createdTaskChung.has(parentKey)) {
               const currentMaxIndex =
                 maxOrderIndexByProject.get(projectId) ?? 0;
               const nextOrderIndex = currentMaxIndex + 1;
@@ -1546,15 +1415,17 @@ export class GroupTaskService {
                 },
               });
 
-              createdTaskChung.set(projectId, {
+              createdTaskChung.set(parentKey, {
                 taskChungId: taskChung.id,
                 groupId: groupId,
               });
 
               successCount++;
               if (validRow.isNewProject) newProjectsWithChildren.add(projectId);
-            } else if (row.taskCaNhanTitle) {
-              const parent = createdTaskChung.get(projectId);
+            }
+            if (row.taskCaNhanTitle) {
+              const parentKey = row.taskChungTitle ? `${projectId}:${row.taskChungTitle.toLowerCase()}` : projectId;
+              const parent = createdTaskChung.get(parentKey);
               if (!parent) {
                 importErrors.push({
                   row: row.rowIndex,
@@ -1579,6 +1450,8 @@ export class GroupTaskService {
                   executionStatus: executionStatus,
                   approvalStatus: null,
                   requiresEvidence: row.requiresEvidence ?? false,
+                  startDate: row.startDate ? new Date(row.startDate + 'T00:00:00.000Z') : null,
+                  dueDate: row.dueDate ? new Date(row.dueDate + 'T00:00:00.000Z') : null,
                   importBatchId: importBatchId,
                   invitationId: null,
                 },
@@ -1750,18 +1623,19 @@ export class GroupTaskService {
       '2. Cấu trúc 3-tier hierarchy:',
       '   - Cột B (Task chung): Task cấp 2 - Subtask (shared task)',
       '   - Cột C (Task cá nhân): Task cấp 3 - Individual task (giao cho 1 staff)',
-      '   - MỖI DÒNG chỉ điền 1 trong 2 cột B hoặc C (KHÔNG cả 2, KHÔNG bỏ trống cả 2)',
+      '   - Mỗi dòng Task cá nhân cần điền cả Task chung và Task cá nhân; dòng Task chung riêng có thể để trống Task cá nhân',
       '',
       '3. Task cá nhân (cột C) BẮT BUỘC có Staff (cột D)',
       '   - Cột D: username của staff (KHÔNG phải tên hiển thị)',
       '   - Nếu staff chưa là member của nhóm, hệ thống tự gửi lời mời',
       '',
-      '4. Yêu cầu bằng chứng (cột E):',
+      '4. Ngày (cột E/F): YYYY-MM-DD hoặc DD/MM/YYYY; hạn chót phải bằng hoặc sau ngày bắt đầu.',
+      '5. Cần minh chứng (cột G): Có/Co/Yes/X/1/True hoặc Không/Khong/No/để trống.',
       '   - Chỉ áp dụng cho Task cá nhân (cột C)',
       '   - Điền "x" nếu yêu cầu staff upload bằng chứng khi hoàn thành',
       '   - Bỏ trống nếu không yêu cầu',
       '',
-      '5. Giới hạn: Tối đa 100 dòng dữ liệu/lần import',
+      '6. Giới hạn: Tối đa 100 dòng dữ liệu/lần import',
       '',
       '⚠️ LƯU Ý QUAN TRỌNG:',
       '   - Xóa các dòng ví dụ trong sheet "Dữ liệu" trước khi nhập dữ liệu thật',
@@ -1780,79 +1654,32 @@ export class GroupTaskService {
       }
     });
 
-    // Data sheet — parser will read this sheet only
+    // Flat rows keep hierarchy intact when users sort or filter in Excel.
     const sheet = workbook.addWorksheet('Dữ liệu');
-
-    // Header row — 5 columns matching parseExcelFile()
     sheet.columns = [
-      { header: 'Tên dự án (*)', key: 'projectName', width: 30 },
+      { header: 'Dự án', key: 'projectName', width: 30 },
       { header: 'Task chung', key: 'taskChungTitle', width: 35 },
       { header: 'Task cá nhân', key: 'taskCaNhanTitle', width: 35 },
       { header: 'Staff (username)', key: 'staffUsername', width: 22 },
-      { header: 'Yêu cầu bằng chứng', key: 'requiresEvidence', width: 22 },
+      { header: 'Ngày bắt đầu (YYYY-MM-DD)', key: 'startDate', width: 24 },
+      { header: 'Hạn chót (YYYY-MM-DD)', key: 'dueDate', width: 24 },
+      { header: 'Cần minh chứng (Có/Không)', key: 'requiresEvidence', width: 27 },
     ];
-
-    // Style header row
     const headerRow = sheet.getRow(1);
     headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' } };
-    headerRow.fill = {
-      type: 'pattern',
-      pattern: 'solid',
-      fgColor: { argb: 'FF2563EB' },
-    };
-    headerRow.alignment = {
-      vertical: 'middle',
-      horizontal: 'center',
-    };
-
-    // Example rows — demonstrate 3-tier hierarchy
-    // Row 2: Task chung (cột B filled, cột C empty)
-    sheet.addRow({
-      projectName: '[Tên dự án của bạn]',
-      taskChungTitle: 'Thiết kế giao diện',
-      taskCaNhanTitle: '',
-      staffUsername: '',
-      requiresEvidence: '',
-    });
-    // Row 3: Task cá nhân under most recent Task chung (cột B empty, cột C filled)
-    sheet.addRow({
-      projectName: '[Tên dự án của bạn]',
-      taskChungTitle: '',
-      taskCaNhanTitle: 'Thiết kế banner homepage',
-      staffUsername: '[username staff]',
-      requiresEvidence: 'x',
-    });
-    // Row 4: Another Task cá nhân
-    sheet.addRow({
-      projectName: '[Tên dự án của bạn]',
-      taskChungTitle: '',
-      taskCaNhanTitle: 'Viết content social media',
-      staffUsername: '[username staff]',
-      requiresEvidence: '',
-    });
-
-    // Style example rows (rows 2-4)
-    for (let r = 2; r <= 4; r++) {
-      const row = sheet.getRow(r);
-      row.fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: 'FFEEF2FF' },
-      };
+    headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF2563EB' } };
+    headerRow.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    [
+      { projectName: 'Dự án mẫu', taskChungTitle: 'Thiết kế giao diện', taskCaNhanTitle: 'Thiết kế banner homepage', staffUsername: 'quynh', startDate: '2026-01-05', dueDate: '2026-01-12', requiresEvidence: 'Có' },
+      { projectName: 'Dự án mẫu', taskChungTitle: 'Thiết kế giao diện', taskCaNhanTitle: 'Thiết kế trang chủ', staffUsername: 'vinhuser', startDate: '2026-01-06', dueDate: '2026-01-15', requiresEvidence: 'Không' },
+      { projectName: 'Dự án mẫu', taskChungTitle: 'Nội dung truyền thông', taskCaNhanTitle: 'Viết bài giới thiệu', staffUsername: 'quynh', startDate: '2026-01-08', dueDate: '2026-01-20', requiresEvidence: 'Yes' },
+    ].forEach((example) => {
+      const row = sheet.addRow(example);
+      row.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEEF2FF' } };
       row.font = { italic: true, color: { argb: 'FF6B7280' } };
-    }
-
-    // ✅ (b) Dùng đúng chuỗi thật trong template — Add instruction notes below example data
-    const noteRow1 = sheet.addRow({
-      projectName: '⬆ Xóa các dòng ví dụ trên trước khi nhập dữ liệu thật',
     });
-    noteRow1.font = { bold: true, color: { argb: 'FFDC2626' } };
-
-    const noteRow2 = sheet.addRow({
-      projectName: '⚠️ LƯU Ý: Nếu tên dự án chưa tồn tại, hệ thống sẽ tự động tạo dự án mới trong nhóm hiện tại.',
-    });
-    noteRow2.font = { bold: true, color: { argb: 'FFEA580C' } }; // Orange warning
-
+    sheet.autoFilter = { from: 'A1', to: 'G4' };
+    sheet.views = [{ state: 'frozen', ySplit: 1 }];
     const arrayBuffer = await workbook.xlsx.writeBuffer();
     return Buffer.from(arrayBuffer);
   }
@@ -2102,3 +1929,9 @@ export class GroupTaskService {
     }
   }
 }
+
+
+
+
+
+

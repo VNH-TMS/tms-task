@@ -79,9 +79,19 @@ export class BulkImportGroupTaskRowDto {
   @IsString()
   staffUsername?: string;
 
+  @ApiPropertyOptional({ description: 'Ngày bắt đầu (YYYY-MM-DD)' })
+  @IsOptional()
+  @IsString()
+  startDate?: string;
+
+  @ApiPropertyOptional({ description: 'Hạn chót (YYYY-MM-DD)' })
+  @IsOptional()
+  @IsString()
+  dueDate?: string;
+
   @ApiPropertyOptional({
     description:
-      'Yêu cầu bằng chứng (cột E) — chỉ áp dụng Subtask. Giá trị "x" = true, trống = false',
+      'Yêu cầu bằng chứng (cột G trên định dạng mới, cột E trên định dạng cũ)',
     example: false,
     default: false,
   })
@@ -173,6 +183,12 @@ export class ValidTaskPreview {
 
   @ApiProperty({ description: 'Requires evidence', example: false })
   requiresEvidence!: boolean;
+
+  @ApiPropertyOptional({ description: 'Start date (YYYY-MM-DD)' })
+  startDate?: string;
+
+  @ApiPropertyOptional({ description: 'Due date (YYYY-MM-DD)' })
+  dueDate?: string;
 
   @ApiProperty({ description: 'Is staff already a group member', example: true })
   isMember!: boolean;

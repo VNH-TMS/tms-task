@@ -22,6 +22,13 @@ interface OwnershipTransferredEvent {
   transferredAt?: string;
 }
 
+interface MemberAddedEvent {
+  groupId: string;
+  userId: string;
+  addedBy?: string;
+}
+
+const CHANNEL_MEMBER_ADDED = 'group.member.added';
 const CHANNEL_MEMBER_REMOVED = 'group.member.removed';
 const CHANNEL_OWNERSHIP_TRANSFERRED = 'group.ownership.transferred';
 const NOTIFICATION_SERVICE_URL =
@@ -65,7 +72,9 @@ export class GroupEventsSubscriberService
     });
 
     this.subscriber.on('message', (channel: string, rawMessage: string) => {
-      if (channel === CHANNEL_MEMBER_REMOVED) {
+      if (channel === CHANNEL_MEMBER_ADDED) {
+        void this.handleMemberAddedMessage(rawMessage);
+      } else if (channel === CHANNEL_MEMBER_REMOVED) {
         void this.handleMemberRemovedMessage(rawMessage);
       } else if (channel === CHANNEL_OWNERSHIP_TRANSFERRED) {
         void this.handleOwnershipTransferredMessage(rawMessage);
@@ -74,11 +83,12 @@ export class GroupEventsSubscriberService
 
     try {
       await this.subscriber.subscribe(
+        CHANNEL_MEMBER_ADDED,
         CHANNEL_MEMBER_REMOVED,
         CHANNEL_OWNERSHIP_TRANSFERRED,
       );
       this.logger.log(
-        `Subscribed to Redis channels "${CHANNEL_MEMBER_REMOVED}", "${CHANNEL_OWNERSHIP_TRANSFERRED}"`,
+        `Subscribed to Redis channels "${CHANNEL_MEMBER_ADDED}", "${CHANNEL_MEMBER_REMOVED}", "${CHANNEL_OWNERSHIP_TRANSFERRED}"`,
       );
     } catch (err) {
       this.logger.error(
@@ -95,6 +105,43 @@ export class GroupEventsSubscriberService
         this.subscriber.disconnect();
       }
       this.subscriber = null;
+    }
+  }
+
+  private async handleMemberAddedMessage(rawMessage: string): Promise<void> {
+    let payload: MemberAddedEvent;
+    try {
+      payload = JSON.parse(rawMessage) as MemberAddedEvent;
+    } catch (err) {
+      this.logger.warn(`Invalid JSON on ${CHANNEL_MEMBER_ADDED}: ${err}`);
+      return;
+    }
+
+    const { groupId, userId } = payload;
+    if (!groupId || !userId) return;
+
+    try {
+      const updated = await this.prisma.task.updateMany({
+        where: {
+          deletedAt: null,
+          context: 'group',
+          groupId,
+          assignedTo: userId,
+          executionStatus: 'pending_assignment',
+        },
+        data: {
+          executionStatus: 'todo',
+        },
+      });
+      if (updated.count > 0) {
+        this.logger.log(
+          `Processed ${CHANNEL_MEMBER_ADDED} (group=${groupId}, user=${userId}): activated ${updated.count} pending_assignment task(s) -> todo`,
+        );
+      }
+    } catch (err) {
+      this.logger.error(
+        `Failed activating pending_assignment tasks on member add (group=${groupId}, user=${userId}): ${err}`,
+      );
     }
   }
 

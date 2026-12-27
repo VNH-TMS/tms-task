@@ -1027,8 +1027,8 @@ export class GroupTaskService {
         }
 
         // Sub-step 5.2: Branch by Task Type
-        if (row.taskChungTitle) {
-          // ===== CASE: TASK CHUNG (SUBTASK) =====
+        if (row.taskChungTitle && !row.taskCaNhanTitle) {
+          // ===== CASE: LEGACY TASK CHUNG-ONLY ROW (SUBTASK) =====
           const tempTaskId = `preview-subtask-${randomUUID()}`;
           currentTaskChungId.set(projectId, tempTaskId);
 

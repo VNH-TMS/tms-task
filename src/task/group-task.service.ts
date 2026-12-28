@@ -851,13 +851,16 @@ export class GroupTaskService {
     await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
     const sheet = workbook.getWorksheet('Dữ liệu') || workbook.worksheets[0];
     if (!sheet) throw new BadRequestException('File Excel không có sheet nào');
-    const headers = Array.from({ length: sheet.columnCount }, (_, i) => String(sheet.getRow(1).getCell(i + 1).text ?? '').trim().toLowerCase());
-    const seven = headers[4]?.includes('ngày bắt đầu') || headers[5]?.includes('hạn chót') || headers[6]?.includes('minh chứng') || sheet.columnCount >= 7;
+    const headers = Array.from({ length: Math.max(sheet.columnCount, 7) }, (_, i) => String(sheet.getRow(1).getCell(i + 1).text ?? '').trim().toLowerCase());
+    const seven =
+      Boolean(headers[4]?.includes('ngày bắt đầu') || headers[4]?.includes('start')) ||
+      Boolean(headers[5]?.includes('hạn chót') || headers[5]?.includes('due') || headers[5]?.includes('deadline')) ||
+      Boolean(headers[6]?.includes('minh chứng') || headers[6]?.includes('evidence'));
     const startCol=seven?5:0, dueCol=seven?6:0, evidenceCol=seven?7:5;
     const rows: BulkImportGroupTaskRowDto[]=[], errors: ImportRowError[]=[]; let count=0;
     const parseDate=(v:unknown,t:string):string|undefined=>{
       if(v==null||!t.trim())return undefined; let y:number,m:number,d:number;
-      if(v instanceof Date&&!Number.isNaN(v.getTime())){y=v.getFullYear();m=v.getMonth()+1;d=v.getDate();}
+      if(v instanceof Date&&!Number.isNaN(v.getTime())){y=v.getUTCFullYear();m=v.getUTCMonth()+1;d=v.getUTCDate();}
       else {const s=t.trim(),i=s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/),a=s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
         if(i){y=+i[1];m=+i[2];d=+i[3];} else if(a){d=+a[1];m=+a[2];y=+a[3];}
         else if(typeof v==='number'&&Number.isFinite(v)){const x=new Date(Date.UTC(1899,11,30)+v*86400000);y=x.getUTCFullYear();m=x.getUTCMonth()+1;d=x.getUTCDate();}else return undefined;}
@@ -1547,13 +1550,21 @@ export class GroupTaskService {
           );
         } else {
           this.logger.warn(
-            `Failed to create invitation for ${inv.staffUsername} → group ${inv.groupId}`,
+            `Failed to create invitation for ${inv.staffUsername} → group ${inv.groupId} (unlinked tasks: ${inv.taskIds.join(', ')})`,
           );
+          importErrors.push({
+            row: 0,
+            message: `Không gửi được lời mời tự động cho "${inv.staffUsername}" (${inv.taskIds.length} task). Vui lòng mời thủ công vào nhóm.`,
+          });
         }
       } catch (err) {
         this.logger.error(
-          `Error creating invitation for ${inv.staffUsername}: ${err}`,
+          `Error creating invitation for ${inv.staffUsername} (unlinked tasks: ${inv.taskIds.join(', ')}): ${err}`,
         );
+        importErrors.push({
+          row: 0,
+          message: `Lỗi gửi lời mời tự động cho "${inv.staffUsername}" (${inv.taskIds.length} task). Vui lòng mời thủ công vào nhóm.`,
+        });
       }
     }
 

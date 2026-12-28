@@ -15,17 +15,17 @@ import {
 } from 'class-validator';
 
 /**
- * Một dòng dữ liệu task được parse từ file Excel.
- * Dùng cho preview + import thật.
- * 
- * Excel structure (5 columns):
- * A. Tên dự án (bắt buộc) — lookup project trong DB (taskType='group', parentTaskId=null)
- * B. Task chung (optional) — tiêu đề Task chung (Subtask), chỉ điền khi tạo Task chung mới
- * C. Task cá nhân (optional) — tiêu đề Task cá nhân (Individual), chỉ điền khi tạo Task cá nhân
- * D. Staff (bắt buộc nếu cột C có giá trị) — username
- * E. Yêu cầu bằng chứng (optional) — "x" hoặc trống, chỉ áp dụng Task cá nhân
- * 
- * Validate: đúng 1 trong 2 cột B/C có giá trị (không cả 2, không cả 2 trống)
+ * Represents one parsed task row from an Excel workbook.
+ * Used for both preview and actual import.
+ *
+ * Excel structure (7-column flat format; legacy 5-column supported):
+ * A. Project name (required) — looked up or auto-created in DB (taskType='group', parentTaskId=null)
+ * B. Shared task title (optional) — parent Subtask title
+ * C. Individual task title (optional) — assigned Individual task title
+ * D. Staff username (required when column C is set)
+ * E. Start date (YYYY-MM-DD, optional; legacy 5-col: evidence flag)
+ * F. Due date (YYYY-MM-DD, optional)
+ * G. Evidence flag (optional) — "Có"/"Không" (legacy: "x"/blank)
  */
 export class BulkImportGroupTaskRowDto {
   @ApiProperty({
@@ -101,10 +101,8 @@ export class BulkImportGroupTaskRowDto {
 }
 
 /**
- * DTO chính cho bulk import group tasks.
- * 
- * NEW: Không cần truyền groupId từ UI — backend tự lookup group động theo projectName
- * trong từng dòng Excel (cột A).
+ * Primary DTO for bulk importing group tasks.
+ * Backend resolves group dynamically from projectName in column A.
  */
 export class BulkImportGroupTaskDto {
   @ApiProperty({
@@ -120,7 +118,7 @@ export class BulkImportGroupTaskDto {
 }
 
 /**
- * Kết quả lỗi cho 1 dòng trong file Excel.
+ * Error entry for a single row in the Excel workbook.
  */
 export class ImportRowError {
   @ApiProperty({ description: 'Số dòng trong file Excel (bắt đầu từ 2)', example: 5 })
@@ -223,7 +221,7 @@ export class ExistingProjectInfo {
 }
 
 /**
- * Kết quả trả về sau khi import (hoặc preview).
+ * Result payload returned from preview or bulk import.
  * NEW: includes invitation tracking for non-member staff
  * NEW: includes new/existing project tracking for auto-create feature
  */

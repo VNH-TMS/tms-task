@@ -124,7 +124,7 @@ export class GroupTaskService {
   }
 
   /**
-   * Leader tạo task cho nhóm
+   * Leader creates a task for the group
    */
   async createGroupTask(leaderId: string, dto: CreateGroupTaskDto) {
     await this.verifyLeader(leaderId, dto.groupId);
@@ -163,8 +163,8 @@ export class GroupTaskService {
   }
 
   /**
-   * Lấy tất cả tasks trong nhóm
-   * Leader và Staff đều thấy tất cả tasks
+   * Get all tasks in a group
+   * Both Leader and Staff can view all group tasks
    */
   async findGroupTasks(userId: string, groupId: string) {
     await this.groupAccess.assertGroupMember(userId, groupId);
@@ -186,7 +186,7 @@ export class GroupTaskService {
   }
 
   /**
-   * Lấy chi tiết 1 group task
+   * Get details for a single group task
    */
   async findOneGroupTask(taskId: string, userId?: string) {
     const task = await this.prisma.task.findUnique({
@@ -209,7 +209,7 @@ export class GroupTaskService {
   }
 
   /**
-   * Leader gán task cho staff
+   * Leader assigns a task to staff
    */
   async assignGroupTask(
     leaderId: string,
@@ -264,7 +264,7 @@ export class GroupTaskService {
   }
 
   /**
-   * Cập nhật title/description (leader only)
+   * Update title/description (leader only)
    */
   async updateGroupTask(
     leaderId: string,
@@ -290,8 +290,8 @@ export class GroupTaskService {
   }
 
   /**
-   * Staff cập nhật trạng thái task được giao
-   * Khi staff mark 'done' → approvalStatus tự chuyển sang 'pending'
+   * Staff updates status of an assigned task
+   * When staff marks 'done', approvalStatus automatically transitions to 'pending'
    */
   async updateGroupTaskStatus(
     userId: string,
@@ -360,7 +360,7 @@ export class GroupTaskService {
   }
 
   /**
-   * Leader approve hoặc reject task
+   * Leader approves or rejects a task
    */
   async approveGroupTask(
     leaderId: string,
@@ -435,7 +435,7 @@ export class GroupTaskService {
   }
 
   /**
-   * Leader xóa group task
+   * Leader deletes a group task
    */
   async deleteGroupTask(leaderId: string, taskId: string) {
     const task = await this.findOneGroupTask(taskId);
@@ -827,13 +827,13 @@ export class GroupTaskService {
    * Parse an Excel file buffer into validated task rows + per-row errors.
    *
    * Expected columns (row 1 = header):
-   *  A: Tên dự án (projectName)       — required, lookup project in DB
-   *  B: Task chung (taskChungTitle)   — optional (tạo Task chung/Subtask)
-   *  C: Task cá nhân (taskCaNhanTitle) — optional (tạo Task cá nhân/Individual)
-   *  D: Staff (staffUsername)         — required if C có giá trị
-   *  E: Yêu cầu bằng chứng (requiresEvidence) — "x" hoặc trống
+   *  A: Project name (projectName)          — required, lookup project in DB
+   *  B: Shared task title (taskChungTitle)   — optional (creates Shared Task/Subtask)
+   *  C: Individual task (taskCaNhanTitle)    — optional (creates Individual Task)
+   *  D: Staff (staffUsername)                — required when C has a value
+   *  E: Evidence flag (requiresEvidence)     — "Có"/"Không" (legacy: "x" or blank)
    * 
-   * Validate: đúng 1 trong 2 cột B/C có giá trị (không cả 2, không cả 2 trống)
+   * Validation: flat 7-column rows may specify both B and C; legacy 5-column rows require B or C
    * 
    * ✅ Parser improvements:
    * - (a) Reads from "Dữ liệu" sheet only (guide sheet ignored)
@@ -918,7 +918,7 @@ export class GroupTaskService {
     newProjectsMap: Map<string, { projectName: string; firstRow: number }>;
     existingProjectsMap: Map<string, { projectId: string; projectTitle: string; groupId: string; groupName: string }>;
   }> {
-    // BƯỚC 1: Build Groups Cache + verify currentGroupId ownership
+    // STEP 1: Build Groups Cache + verify currentGroupId ownership
     const { ownedGroupIds, groupIdToName } = await this.buildUserGroupsCache(userId);
 
     if (!ownedGroupIds.includes(currentGroupId)) {
@@ -928,13 +928,13 @@ export class GroupTaskService {
     }
     const currentGroupName = groupIdToName.get(currentGroupId) || currentGroupId;
 
-    // BƯỚC 2: Build Projects Cache (existing projects in owned groups)
+    // STEP 2: Build Projects Cache (existing projects in owned groups)
     const projectsCache = await this.buildUserProjectsCache(userId);
 
-    // BƯỚC 3: Parse Excel File
+    // STEP 3: Parse Excel File
     const { rows, errors } = await this.parseExcelFile(fileBuffer);
 
-    // BƯỚC 4: Initialize Tracking Variables
+    // STEP 4: Initialize Tracking Variables
     const currentTaskChungId = new Map<string, string>();
     const validRows: Array<{
       row: BulkImportGroupTaskRowDto;
@@ -964,7 +964,7 @@ export class GroupTaskService {
     // Track existing projects encountered (dedup by projectId)
     const existingProjectsMap = new Map<string, { projectId: string; projectTitle: string; groupId: string; groupName: string }>();
 
-    // BƯỚC 5: Loop Through Rows Tuần Tự
+    // STEP 5: Loop Through Rows Sequentially
     for (const row of rows) {
       try {
         // Sub-step 5.1: Lookup Project — existing or new
@@ -1204,7 +1204,7 @@ export class GroupTaskService {
    * Flow (3-TIER + auto-create project):
    *  1. Validate + prepare (shared with preview)
    *  2. Create new projects in currentGroupId (Map dedup by normalized name)
-   *  3. Create tasks in DB: Subtask (Task chung) → Individual Task (Task cá nhân)
+   *  3. Create tasks in DB: Subtask (Shared Task) → Individual Task
    *  4. Create invitations for non-member staff
    *  5. Send batched notifications per (assigneeId, groupId)
    *  6. Return result summary with importBatchId + newProjectsCreated
@@ -1499,7 +1499,7 @@ export class GroupTaskService {
       `bulkImport: created ${successCount} tasks, ${importErrors.length} errors`,
     );
 
-    // BƯỚC 6: Create Invitations
+    // STEP 6: Create Invitations
     const invitationMap = new Map<
       string,
       {
@@ -1568,7 +1568,7 @@ export class GroupTaskService {
       }
     }
 
-    // BƯỚC 7: Send Batch Notifications
+    // STEP 7: Send Batch Notifications
     for (const [notifKey, notif] of notificationMap) {
       if (notif.assigneeId && notif.assigneeId !== userId) {
         this.sendBulkNotification({
@@ -1587,7 +1587,7 @@ export class GroupTaskService {
       }
     }
 
-    // BƯỚC 8: Detect empty new projects (created but 0 child tasks succeeded)
+    // STEP 8: Detect empty new projects (created but 0 child tasks succeeded)
     const emptyProjects: string[] = [];
     for (const [normalizedName, realProjectId] of createdProjects) {
       if (!newProjectsWithChildren.has(realProjectId)) {
@@ -1599,7 +1599,7 @@ export class GroupTaskService {
       }
     }
 
-    // BƯỚC 9: Return Result
+    // STEP 9: Return Result
     return {
       totalRows: rows.length + parseErrors.length,
       successCount: successCount,
@@ -1622,7 +1622,7 @@ export class GroupTaskService {
     workbook.creator = 'VNH-TMS';
     workbook.created = new Date();
 
-    // ✅ (a) Ưu tiên hướng dẫn ở sheet riêng "Hướng dẫn"
+    // (a) Place detailed instructions on a dedicated guide sheet ("Hướng dẫn")
     const guideSheet = workbook.addWorksheet('Hướng dẫn');
     guideSheet.columns = [{ header: '', key: 'content', width: 100 }];
     

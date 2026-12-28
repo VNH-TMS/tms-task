@@ -39,7 +39,7 @@ export class TaskController {
   constructor(private readonly taskService: TaskService) {}
 
   /**
-   * Lấy userId từ header (tạm thời, sau sẽ lấy từ JWT)
+   * Extract userId from request header (legacy fallback before JWT)
    */
   private getUserId(userIdHeader: string | undefined): string {
     if (!userIdHeader) {

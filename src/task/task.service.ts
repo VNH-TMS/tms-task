@@ -30,7 +30,7 @@ export class TaskService {
   }
 
   /**
-   * Tạo task cá nhân mới
+   * Create a new personal task
    */
   async createPersonalTask(userId: string, dto: CreatePersonalTaskDto) {
     const startDate = dto.startDate ? new Date(dto.startDate) : null;
@@ -58,8 +58,8 @@ export class TaskService {
   }
 
   /**
-   * Lấy tất cả personal tasks của user
-   * Hỗ trợ filter theo status và sort
+   * Get all personal tasks for a user
+   * Supports filtering by status and sorting
    */
   async findAllPersonalTasks(
     userId: string,
@@ -107,7 +107,7 @@ export class TaskService {
   }
 
   /**
-   * Lấy chi tiết 1 personal task (validate ownership)
+   * Get details for a single personal task (validates ownership)
    */
   async findOnePersonalTask(userId: string, taskId: string) {
     const task = await this.prisma.task.findUnique({
@@ -130,7 +130,7 @@ export class TaskService {
   }
 
   /**
-   * Cập nhật title/description của personal task
+   * Update title/description of a personal task
    */
   async updatePersonalTask(
     userId: string,
@@ -168,7 +168,7 @@ export class TaskService {
   }
 
   /**
-   * Chuyển trạng thái personal task
+   * Transition personal task execution status
    * Rules:
    *   todo → processing ✅
    *   processing → done ✅
@@ -210,7 +210,7 @@ export class TaskService {
   }
 
   /**
-   * Xóa personal task
+   * Delete a personal task
    */
   async removePersonalTask(userId: string, taskId: string) {
     // Validate ownership

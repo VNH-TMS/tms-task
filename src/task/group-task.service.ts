@@ -95,6 +95,7 @@ export class GroupTaskService {
     actorId?: string;
     link?: string;
   }): Promise<void> {
+    if (!payload.userId) return;
     try {
       const res = await fetch(`${NOTIFICATION_SERVICE_URL}/notifications`, {
         method: 'POST',
@@ -729,6 +730,7 @@ export class GroupTaskService {
     subtaskId?: string;
     taskId?: string;
   }): Promise<void> {
+    if (!payload.userId) return;
     try {
       const params = new URLSearchParams();
       if (payload.projectId) params.set('projectId', payload.projectId);
@@ -784,6 +786,7 @@ export class GroupTaskService {
       reason: string;
     }>;
   }): Promise<void> {
+    if (!payload.userId) return;
     try {
       const reasonVi = (r: string) =>
         r === 'rejected' ? 'đã từ chối lời mời' : r === 'expired' ? 'lời mời hết hạn' : r;
@@ -1556,7 +1559,7 @@ export class GroupTaskService {
 
     // BƯỚC 7: Send Batch Notifications
     for (const [notifKey, notif] of notificationMap) {
-      if (notif.assigneeId !== userId) {
+      if (notif.assigneeId && notif.assigneeId !== userId) {
         this.sendBulkNotification({
           userId: notif.assigneeId,
           taskCount: notif.taskCount,

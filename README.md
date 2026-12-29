@@ -11,13 +11,7 @@ Core task management, Kanban performance, and bulk Excel import microservice for
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    CL["tms-client (BFF)"] -->|REST| TA["tms-task (:3010)\nNestJS 11 + Prisma 7"]
-    RD["Redis 7 Pub/Sub"] -->|"group.member.added\ngroup.member.removed\ngroup.ownership.transferred"| TA
-    TA --> DB[("PostgreSQL 16\ntms_task")]
-    CR["Cron (15 min)"] -.->|"Reconcile pending_assignment"| TA
-```
+![tms-task Animated Architecture Flow](./docs/architecture-flow.svg)
 
 ## Core Capabilities
 

@@ -1,0 +1,41 @@
+<svg viewBox="0 0 920 270" width="100%" xmlns="http://www.w3.org/2000/svg" style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;">
+  <defs>
+    <style>
+      .fl { fill: none; stroke: #3a6b80; stroke-width: 2; stroke-dasharray: 6 6; animation: dm 1.4s linear infinite; }
+      .fy { fill: none; stroke: #34d399; stroke-width: 2; stroke-dasharray: 6 6; animation: dm 1.2s linear infinite; }
+      .fn { fill: none; stroke: #f87171; stroke-width: 1.8; stroke-dasharray: 5 5; animation: dm 1.5s linear infinite; }
+      .fa { fill: none; stroke: #e6bf73; stroke-width: 2; stroke-dasharray: 6 6; animation: dm 1.6s linear infinite; }
+      @keyframes dm { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
+      .bx { rx: 8; ry: 8; fill: #162c42; stroke: #3a6b80; stroke-width: 1.4; }
+      .ba { rx: 8; ry: 8; fill: #1b354d; stroke: #c99432; stroke-width: 1.6; }
+      .bo { rx: 7; ry: 7; fill: #13382c; stroke: #34d399; stroke-width: 1.4; }
+      .be { rx: 7; ry: 7; fill: #3b1c22; stroke: #f87171; stroke-width: 1.4; }
+      .t { font-size: 12px; font-weight: 700; fill: #f1f5f9; }
+      .s { font-size: 9.5px; fill: #9eb4c4; }
+      .l { font-size: 9px; font-weight: 700; }
+    </style>
+    <marker id="ab" markerWidth="7" markerHeight="6" refX="6" refY="3" orient="auto"><polygon points="0 0, 7 3, 0 6" fill="#5da0ba"/></marker>
+    <marker id="ag" markerWidth="7" markerHeight="6" refX="6" refY="3" orient="auto"><polygon points="0 0, 7 3, 0 6" fill="#34d399"/></marker>
+    <marker id="ar" markerWidth="7" markerHeight="6" refX="6" refY="3" orient="auto"><polygon points="0 0, 7 3, 0 6" fill="#f87171"/></marker>
+    <marker id="ay" markerWidth="7" markerHeight="6" refX="6" refY="3" orient="auto"><polygon points="0 0, 7 3, 0 6" fill="#e6bf73"/></marker>
+  </defs>
+  <rect x="0" y="0" width="920" height="270" rx="14" fill="#0d1824" stroke="#243f56" stroke-width="1.5"/>
+  <text x="26" y="34" font-size="15.5" font-weight="700" fill="#e6bf73">tms-task — Animated Kanban (?slim=1), Excel &amp; Event Sync Flow</text>
+  <text x="26" y="51" font-size="10" fill="#9eb4c4">NestJS 11 + Prisma 7 · -97.31% Kanban payload · Redis 7 Pub/Sub subscriber + 15m self-healing cron</text>
+  <path class="fl" d="M 152 114 L 198 114" marker-end="url(#ab)"/>
+  <path class="fy" d="M 342 114 L 408 114" marker-end="url(#ag)"/>
+  <path class="fn" d="M 270 150 L 270 188 L 408 188" marker-end="url(#ar)"/>
+  <path class="fl" d="M 594 114 L 642 114" marker-end="url(#ab)"/>
+  <path class="fa" d="M 730 190 L 730 144" marker-end="url(#ay)"/>
+  <circle r="3.6" fill="#34d399"><animateMotion dur="2s" repeatCount="indefinite" path="M 152 114 L 408 114"/></circle>
+  <circle r="3.4" fill="#e6bf73"><animateMotion dur="2.2s" begin="0.8s" repeatCount="indefinite" path="M 730 190 L 730 144"/></circle>
+  <rect class="bx" x="26" y="88" width="126" height="52"/><text class="t" x="89" y="111" text-anchor="middle">Kanban / Excel</text><text class="s" x="89" y="127" text-anchor="middle">HTTP REST (:3010)</text>
+  <polygon points="270,78 342,114 270,150 198,114" fill="#233b52" stroke="#e6bf73" stroke-width="1.6"/>
+  <text class="l" x="270" y="112" text-anchor="middle" fill="#fff">?slim=1?</text><text font-size="8" x="270" y="124" text-anchor="middle" fill="#e6bf73">Payload mode</text>
+  <text class="l" x="374" y="106" text-anchor="middle" fill="#34d399">YES</text><text class="l" x="288" y="178" fill="#f87171">NO</text>
+  <rect class="bo" x="410" y="88" width="184" height="52"/><text class="t" x="502" y="111" text-anchor="middle">Strip Base64 (-97.31%)</text><text class="s" x="502" y="127" text-anchor="middle">133.8 KB → 3.6 KB · 57ms</text>
+  <rect class="bx" x="410" y="168" width="184" height="40"/><text class="l" x="502" y="192" text-anchor="middle" fill="#cbd5e1">Full Task Detail + Evidence</text>
+  <rect class="ba" x="644" y="88" width="174" height="52"/><text class="t" x="731" y="111" text-anchor="middle">Postgres 16</text><text class="s" x="731" y="127" text-anchor="middle">tms_task + 3 indexes</text>
+  <rect class="bx" x="644" y="190" width="174" height="36"/><text class="l" x="731" y="212" text-anchor="middle" fill="#e6bf73">Redis Pub/Sub + Cron 15m</text>
+  <text x="26" y="250" font-size="9" fill="#7c96a8">Pure vector animated SVG · Zero external dependencies · Renders natively on GitHub</text>
+</svg>

@@ -43,3 +43,19 @@ Thumbs.db
 .backup*.json
 backup_*.json
 backup_*.csv
+
+# Local AI editor / assistant configs
+.claude/
+.codebuddy/
+.gemini/
+.kiro/
+.qoder/
+.cursorrules
+.windsurfrules
+.mcp.json
+AGENTS.md
+CLAUDE.md
+CODEBUDDY.md
+GEMINI.md
+QODER.md
+.github/code-review-graph.instruction.md
